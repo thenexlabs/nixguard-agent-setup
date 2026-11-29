@@ -19,6 +19,15 @@ For the variant that enrolls agents into a group label on a shared manager, see 
 - **Active response for threat detection and remediation**: installs `remove-threat` (quarantine or delete a flagged file) and `nixguard-remediate` (block an IP, restart a service, or upgrade a package) so NixGuard can act on alerts.
 - **Linux audit support**: installs and enables `auditd`.
 
+## Updating the Windows encryption check
+
+An endpoint keeps the copy of `bitlocker_check.ps1` it downloaded at install. To update just that script, run in PowerShell as Administrator:
+
+```powershell
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/bitlocker_check.ps1 -OutFile "C:\Program Files (x86)\ossec-agent\bitlocker_check.ps1" -UseBasicParsing
+Start-ScheduledTask -TaskName "Wazuh-BitLocker-Check"
+```
+
 ## Requirements
 
 | Platform | Requirements |
@@ -149,7 +158,7 @@ fix must leave the fake root byte for byte as it was).
 | --- | --- | --- | --- |
 | Wazuh agent | 4.9.1 (`.deb` / `.rpm`), service `wazuh-agent` | 4.7.4 (`.pkg`), installed under `/Library/Ossec` | 4.9.1 (`.msi`), service `WazuhSvc` |
 | Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
-| Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM |
+| Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM; it reports a change at once and an unchanged result once a day, and reads Windows Home's Device encryption through WMI |
 | Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe` |
 | Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
 
