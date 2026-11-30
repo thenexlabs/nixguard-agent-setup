@@ -251,6 +251,14 @@ install_wazuh_agent() {
         sudo chown root:wazuh "$arDir/nixguard-patch.sh"
     fi
 
+    # Runs one harmless attack drill so NixGuard can check what it detects (run from the NixGuard app's Drills).
+    local drillUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-drill.sh"
+    sudo wget -q -O "$arDir/nixguard-drill.sh" "$drillUrl" || true
+    if [ -f "$arDir/nixguard-drill.sh" ]; then
+        sudo chmod 750 "$arDir/nixguard-drill.sh"
+        sudo chown root:wazuh "$arDir/nixguard-drill.sh"
+    fi
+
     # STEP 4: SERVICE RESTART & HEALTH CHECK
     sudo systemctl daemon-reload
     sudo systemctl enable wazuh-agent
