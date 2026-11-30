@@ -1,8 +1,8 @@
 <!--
   NixGuard active response results. Install on every Wazuh MANAGER whose endpoints NixGuard blocks on, not on endpoints.
 
-  The endpoint scripts (nixguard-remediate, nixguard-unblock-ip) write one result line per IP block or unblock to the
-  agent's active-responses.log, which every Wazuh agent already forwards:
+  The endpoint scripts (nixguard-remediate, nixguard-unblock-ip, nixguard-harden, nixguard-patch) write one result line
+  per run to the agent's active-responses.log, which every Wazuh agent already forwards:
 
     2026/11/12 10:00:00 active-response/bin/nixguard-remediate: {"version":1,"command":"add","parameters":{"program":"nixguard-remediate"},"nixguard":{"action":"block-ip","target":"203.0.113.7","run":"ngr-...","result":"success","reason":"blocked"}}
 
@@ -20,7 +20,7 @@
     systemctl restart wazuh-manager
   Check: /var/ossec/bin/wazuh-logtest, paste the example line above, expect rule id 100910, level 5, and
   "Alert to be generated".
-  IDs 100910-100917 must not be used by another custom rule on that manager. A manager whose log_alert_level is above
+  IDs 100910-100919 must not be used by another custom rule on that manager. A manager whose log_alert_level is above
   5 still drops the success results: raise these levels to match it rather than lowering the threshold.
 -->
 <group name="nixguard,active_response,">
@@ -80,6 +80,21 @@
     <field name="nixguard.action">^unharden$</field>
     <field name="nixguard.result">^failure$</field>
     <description>NixGuard: could not undo hardening fix $(nixguard.target) on the endpoint ($(nixguard.reason))</description>
+  </rule>
+
+  <!-- Package patching (nixguard-patch): target is the package. data.nixguard.healed lists what was repaired first. -->
+  <rule id="100918" level="5">
+    <if_sid>657</if_sid>
+    <field name="nixguard.action">^patch$</field>
+    <field name="nixguard.result">^success$</field>
+    <description>NixGuard: patched $(nixguard.target) to $(nixguard.installed) on the endpoint ($(nixguard.reason))</description>
+  </rule>
+
+  <rule id="100919" level="7">
+    <if_sid>657</if_sid>
+    <field name="nixguard.action">^patch$</field>
+    <field name="nixguard.result">^failure$</field>
+    <description>NixGuard: could not patch $(nixguard.target) on the endpoint ($(nixguard.reason))</description>
   </rule>
 
 </group>
