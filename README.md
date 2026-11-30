@@ -172,6 +172,25 @@ installed version read back is at or above the fixed version. The result line (a
 
 Checks: `bash tests/linux-patch.test.sh` (fake apt-get, dpkg and df; every cause, both modes, and refused input).
 
+### Attack drills (Linux)
+
+`linux/active-response/nixguard-drill.sh` runs one harmless attack drill so the NixGuard app can check whether the
+activity was detected. NixGuard sends `!nixguard-drill.sh` with `[run, <drill>, <run id>]`. Each drill leaves the
+marker `ngdrill-<8 hex of the run id>` in what the system logs, and the app looks for an alert carrying it.
+
+| Drill | MITRE ATT&CK | What it does (all of it undone) |
+|---|---|---|
+| `ssh-bruteforce` | T1110.001 | 8 SSH sign-ins to 127.0.0.1 as an unknown user, no password sent. Needs a local sshd |
+| `new-user` | T1136.001 | Creates a locked system account (no home, no shell), deletes it 5 s later |
+| `cron-persist` | T1053.003 | Writes a comment-only file to `/etc/cron.d` (no job), removed after 15 minutes |
+| `eicar` | T1105 | Writes the standard EICAR antivirus test file to `/tmp`, removed after 15 minutes |
+
+Nothing is downloaded, no password is tried or set, and nothing leaves the host. Leftovers from an interrupted drill
+are removed at the next run. The result line (action `drill`, target the drill, `marker`) is stored by manager rules
+100920 (ran) and 100921 (could not run).
+
+Checks: `bash tests/linux-drill.test.sh` (fake ssh, useradd and userdel; every drill, cleanup and refused input).
+
 ### Verify the agent is running
 
 - Linux: `systemctl status wazuh-agent` (logs: `journalctl -u wazuh-agent`)
