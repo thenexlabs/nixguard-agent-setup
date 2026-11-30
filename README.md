@@ -84,7 +84,7 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
-`nixguard-unblock-ip` and (Linux) `nixguard-harden` onto an endpoint that is already enrolled, run the update script for its platform (as root or
+`nixguard-unblock-ip` and (Linux) `nixguard-harden` and `nixguard-patch` onto an endpoint that is already enrolled, run the update script for its platform (as root or
 Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart.
 
 | Platform | Command |
@@ -145,6 +145,32 @@ scan; restarting the agent scans right away. On the lab endpoint (Ubuntu 24.04, 
 
 Checks: `bash tests/linux-harden.test.sh` (a fake root and fake system commands; applying every fix and undoing every
 fix must leave the fake root byte for byte as it was).
+
+### Self-healing security patches (Linux: Debian and Ubuntu)
+
+`nixguard-patch` upgrades one package to fix a vulnerability and reads the installed version back. The NixGuard app
+runs it as `!nixguard-patch.sh` with extra_args `[patch|heal, <package>, <run id>, <fixed version or ->]`.
+
+- `patch` tries once. If the upgrade fails it names the cause and reports it. Nothing else on the host changes.
+- `heal` tries, and on a failure applies the one repair for that cause, then tries again. Each cause is repaired once
+  (a held lock: up to 8 waits of 30 s), so a run always ends.
+
+| Cause | What `heal` does |
+| --- | --- |
+| `lock-held` (another apt or dpkg run, often unattended-upgrades) | Waits and retries. Never kills the other run |
+| `dpkg-interrupted` (an earlier install stopped half way) | `dpkg --configure -a` |
+| `broken-deps` (unmet dependencies) | `apt-get -f install --no-remove` |
+| `disk-full` (under 300 MB free for the download) | `apt-get clean`, which removes only downloaded package files |
+| `index-corrupt` (hash or size mismatch) | Removes partial package lists, `apt-get update` |
+| `repo-unreachable` (DNS, network, 404) | Waits once, `apt-get update` |
+| `held`, `repo-untrusted`, `needs-removal`, `no-fix-available`, `not-installed`, `upgrade-failed` | Nothing: reported for a person. NixGuard never releases a hold, trusts a key, removes a package or installs new software |
+
+Every upgrade uses `--only-upgrade --no-remove` and keeps local config files. The Wazuh agent is never upgraded this
+way, and the host is never rebooted: a pending reboot is reported as `patched-reboot-required`. "success" means the
+installed version read back is at or above the fixed version. The result line (action `patch`, target the package, plus
+`installed`, `fixed`, `mode` and `healed`) is stored by manager rules 100918 (success) and 100919 (failure).
+
+Checks: `bash tests/linux-patch.test.sh` (fake apt-get, dpkg and df; every cause, both modes, and refused input).
 
 ### Verify the agent is running
 
