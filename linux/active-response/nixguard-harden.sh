@@ -314,6 +314,88 @@ fix_audit_rules() {
     esac
 }
 
+# --- Post-quantum readiness (NixGuard PQC readiness SCA policy, sca/sca_pqc_linux.yml) -----------------------------
+# Hybrid post-quantum key exchange only: classical X25519 combined with ML-KEM (FIPS 203) or sntrup761, as OpenSSH and
+# OpenSSL ship them. NixGuard never brings its own cryptography; these fixes only turn on what the OS already has.
+
+# SSH: the server offers a hybrid post-quantum key exchange first, and no SHA-1 key exchange. The list keeps every other
+# algorithm the server offers now, in the same order, so clients that work today keep working (unless they can only do
+# SHA-1 key exchange, which OpenSSH itself has disabled by default since 8.x/9.x for most of them).
+SSHD_PQ_DROPIN="/etc/ssh/sshd_config.d/00-nixguard-pq-kex.conf"
+PQ_KEX="mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com"
+SHA1_KEX="diffie-hellman-group1-sha1 diffie-hellman-group14-sha1 diffie-hellman-group-exchange-sha1"
+pq_kex_list() { # prints the KexAlgorithms value, or returns 1 when this OpenSSH has no post-quantum key exchange
+    local supported current a list="" seen=" "
+    supported=$(ssh -Q kex 2>/dev/null) || return 1
+    current=$(sshd -T 2>/dev/null | awk '$1=="kexalgorithms"{print $2}' | tr ',' ' ')
+    for a in $PQ_KEX; do
+        echo "$supported" | grep -qx "$a" || continue
+        list="$list,$a"; seen="$seen$a "
+    done
+    [ -n "$list" ] || return 1
+    for a in $current; do
+        case "$seen" in *" $a "*) continue ;; esac
+        case " $SHA1_KEX " in *" $a "*) continue ;; esac
+        list="$list,$a"; seen="$seen$a "
+    done
+    echo "${list#,}"
+}
+pq_kex_in_effect() {
+    local kex; kex=$(sshd -T 2>/dev/null | awk '$1=="kexalgorithms"{print $2}')
+    case "$kex" in mlkem768x25519-sha256*|sntrup761x25519-sha512*) ;; *) return 1 ;; esac
+    for a in $SHA1_KEX; do case ",$kex," in *",$a,"*) return 1 ;; esac; done
+}
+fix_ssh_pq_kex() {
+    command -v sshd >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1 || return 3
+    case "$1" in
+        apply)
+            local list; list=$(pq_kex_list) || return 6
+            own_file ssh-pq-kex "$SSHD_PQ_DROPIN" 600 "# NixGuard post-quantum readiness (ssh-pq-kex). Undo it from the NixGuard app.
+# Hybrid post-quantum key exchange first; the server's other algorithms follow in their old order, without SHA-1.
+KexAlgorithms $list"
+            if ! sshd -t >/dev/null 2>&1; then restore_files ssh-pq-kex; forget ssh-pq-kex; return 4; fi
+            service_cmd reload ssh || service_cmd reload sshd ;;
+        undo) restore_files ssh-pq-kex; sshd -t >/dev/null 2>&1 && { service_cmd reload ssh || service_cmd reload sshd; } ;;
+        check) pq_kex_in_effect ;;
+    esac
+}
+
+# TLS: the system OpenSSL configuration accepts the hybrid group X25519MLKEM768. OpenSSL 3.5 and later offer and prefer
+# it by default; this fix only matters where /etc/ssl/openssl.cnf pins a Groups (or Curves) list without it, and puts
+# X25519MLKEM768 at the front of that list. Programs read the file when they start, so a TLS server uses the hybrid
+# group after its next restart; the fix restarts nothing. The read-back is a real TLS 1.3 handshake on 127.0.0.1 with
+# a throwaway certificate, offering only X25519MLKEM768, so "applied" means this host's OpenSSL negotiates it.
+OPENSSL_CNF="/etc/ssl/openssl.cnf"
+openssl_has_mlkem() { command -v openssl >/dev/null 2>&1 && openssl list -kem-algorithms 2>/dev/null | grep -qiE 'ML-?KEM-?768'; }
+tls_negotiates_mlkem() {
+    local d port pid out
+    d=$(mktemp -d 2>/dev/null) || return 1
+    if ! OPENSSL_CONF="$R$OPENSSL_CNF" openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=nixguard-pqc-check \
+            -keyout "$d/key.pem" -out "$d/cert.pem" >/dev/null 2>&1; then rm -rf "$d"; return 1; fi
+    port=$((20000 + RANDOM % 20000))
+    OPENSSL_CONF="$R$OPENSSL_CNF" openssl s_server -accept "127.0.0.1:$port" -cert "$d/cert.pem" -key "$d/key.pem" -tls1_3 -naccept 1 -quiet </dev/null >/dev/null 2>&1 &
+    pid=$!
+    sleep 1
+    out=$(OPENSSL_CONF="$R$OPENSSL_CNF" timeout 5 openssl s_client -connect "127.0.0.1:$port" -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1)
+    kill "$pid" >/dev/null 2>&1; wait "$pid" 2>/dev/null; rm -rf "$d"
+    echo "$out" | grep -qE 'Negotiated TLS1\.3 group: X25519MLKEM768|Server Temp Key: X25519MLKEM768'
+}
+fix_tls_pq_groups() {
+    case "$1" in
+        apply)
+            command -v openssl >/dev/null 2>&1 || return 3
+            openssl_has_mlkem || return 6
+            [ -e "$R$OPENSSL_CNF" ] || return 0
+            grep -qiE '^[[:space:]]*(Groups|Curves)[[:space:]]*=' "$R$OPENSSL_CNF" || return 0
+            grep -iE '^[[:space:]]*(Groups|Curves)[[:space:]]*=' "$R$OPENSSL_CNF" | grep -qv 'X25519MLKEM768' || return 0
+            save_file tls-pq-groups "$OPENSSL_CNF"
+            sed -i -E '/X25519MLKEM768/! s/^([[:space:]]*)(Groups|Curves)([[:space:]]*=[[:space:]]*)/\1\2\3X25519MLKEM768:/I' "$R$OPENSSL_CNF"
+            if ! tls_negotiates_mlkem; then restore_files tls-pq-groups; forget tls-pq-groups; return 4; fi ;;
+        undo) restore_files tls-pq-groups ;;
+        check) tls_negotiates_mlkem ;;
+    esac
+}
+
 # --- Main ----------------------------------------------------------------------------------------------------------
 read -r INPUT_JSON
 [ -n "$INPUT_JSON" ] || { log_msg "Error: No input received from stdin."; exit 1; }
@@ -324,7 +406,7 @@ RAW_RUN=$(echo "$INPUT_JSON" | jq -r '.parameters.extra_args[2] // empty')
 [[ "$RAW_RUN" =~ ^ngr-[a-f0-9]{16,32}$ ]] && RUN_ID="$RAW_RUN"
 case "$RAW_OP" in apply|undo) OP="$RAW_OP" ;; *) log_msg "Error: refused operation."; finish failure invalid-operation ;; esac
 
-FIXES="net-redirects net-rp-filter core-dumps kernel-modules cron-permissions sshd-config-permissions sshd-limits login-banners apport-off rsyslog-file-mode sudo-logfile audit-rules"
+FIXES="net-redirects net-rp-filter core-dumps kernel-modules cron-permissions sshd-config-permissions sshd-limits login-banners apport-off rsyslog-file-mode sudo-logfile audit-rules ssh-pq-kex tls-pq-groups"
 case " $FIXES " in *" $RAW_FIX "*) FIX="$RAW_FIX" ;; *) log_msg "Error: refused fix (not one NixGuard knows)."; finish failure unknown-fix ;; esac
 
 # Debian and Ubuntu only: the fixes use their file layout and service names.
@@ -341,6 +423,7 @@ if [ "$OP" = "apply" ]; then
         3) log_msg "Not applied: the program this fix configures is not installed."; finish failure not-installed ;;
         4) log_msg "Not applied: the change did not validate and was taken back."; finish failure did-not-validate ;;
         5) log_msg "Not applied: audit rules are immutable until the next reboot."; finish failure audit-immutable ;;
+        6) log_msg "Not applied: this OS's OpenSSH or OpenSSL has no post-quantum key exchange yet (needs OpenSSH 9.0+ or OpenSSL 3.5+)."; finish failure pq-unsupported ;;
     esac
     mark_applied "$FIX"
     if "$FN" check; then log_msg "Applied $FIX and read it back."; finish success applied; fi
