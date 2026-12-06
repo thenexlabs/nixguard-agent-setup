@@ -209,6 +209,16 @@ install_wazuh_agent() {
         fi
     fi
 
+    # Post-quantum readiness inventory (every Linux endpoint): read-only checks of TLS and SSH key exchange, legacy TLS
+    # and RSA host key sizes, shown in NixGuard's PQC readiness panel. Local policy, so its commands may run.
+    if sudo wget -q -O /var/ossec/ruleset/sca/sca_pqc_linux.yml "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_pqc_linux.yml"; then
+        sudo chown root:wazuh /var/ossec/ruleset/sca/sca_pqc_linux.yml
+        sudo chmod 640 /var/ossec/ruleset/sca/sca_pqc_linux.yml
+        echo "Installed the NixGuard post-quantum readiness checks."
+    else
+        echo "WARNING: could not download the post-quantum readiness checks." >&2
+    fi
+
     # STEP 3: ACTIVE RESPONSE SANDBOX SCRIPTS
     local arDir="/var/ossec/active-response/bin"
     sudo mkdir -p "$arDir"

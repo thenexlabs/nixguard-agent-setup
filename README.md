@@ -137,6 +137,22 @@ Assessment (SCA) reports as failed. The NixGuard app runs it as `!nixguard-harde
 | `sudo-logfile` | Adds `Defaults logfile=/var/log/sudo.log` to `/etc/sudoers` (saved first; put back if `visudo -c` fails). Not in `/etc/sudoers.d`: the CIS policy's rule for that directory never matches (its file pattern lacks `r:`) | 35664 |
 | `audit-rules` | `/etc/audit/rules.d/60-nixguard.rules`: audit rules for sudoers, the sudo log, time, network environment, identity files, mounts, sessions, logins, AppArmor, chcon/setfacl/chacl/usermod and kernel modules. Never `-e 2`. Not the noisy rules (every failed access or deletion) | 35731, 35733-35735, 35737, 35739-35741, 35743-35748 |
 
+| `ssh-pq-kex` | `/etc/ssh/sshd_config.d/00-nixguard-pq-kex.conf`: hybrid post-quantum key exchange first (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`, whichever this OpenSSH has), then the server's other key exchanges in their old order, without SHA-1 ones. Checked with `sshd -t` before reload. Refused with `pq-unsupported` on OpenSSH older than 9.0 | PQC 7004, 7005 |
+| `tls-pq-groups` | Only where `/etc/ssl/openssl.cnf` pins a `Groups`/`Curves` list without `X25519MLKEM768`: puts it first in that list (OpenSSL 3.5+ already prefers it by default). Read back with a real TLS 1.3 handshake on 127.0.0.1 offering only `X25519MLKEM768`; put back if it fails. TLS services use it after their next restart. Refused with `pq-unsupported` on OpenSSL older than 3.5 | PQC 7002 |
+
+The two `pq` fixes only turn on hybrid key exchange (classical X25519 combined with ML-KEM, FIPS 203, or sntrup761) that
+the OS's own OpenSSH and OpenSSL already ship. They never add cryptography of their own.
+
+### Post-quantum readiness checks (Linux)
+
+`sca/sca_pqc_linux.yml` (policy `nixguard_pqc_linux_v1`) is installed on every Linux endpoint by the setup script and
+by `update-active-response.sh` (the agent loads it at its next restart). Its seven read-only checks are the crypto
+inventory NixGuard's PQC readiness panel shows: OpenSSL with ML-KEM (7001), system TLS accepting `X25519MLKEM768`
+(7002), OpenSSH with a post-quantum key exchange (7003) and preferring one (7004), no SHA-1 SSH key exchange (7005), no
+TLS 1.0/1.1 in the system policy (7006), and RSA host keys of at least 3072 bits (7007). The NixGuard app keeps this
+policy out of the security score. NIST IR 8547 deprecates RSA and elliptic-curve algorithms after 2030 and disallows
+them after 2035.
+
 Each fix saves what it changes the first time it runs (`/var/ossec/nixguard-harden/<fix id>/`), so undo puts back
 exactly what was there. It reads its change back and writes one result line like the IP block does (action `harden` or
 `unharden`, target the fix id), which manager rules 100914-100917 store. The SCA score changes at the agent's next SCA
@@ -204,6 +220,7 @@ Checks: `bash tests/linux-drill.test.sh` (fake ssh, useradd and userdel; every d
 | Wazuh agent | 4.9.1 (`.deb` / `.rpm`), service `wazuh-agent` | 4.7.4 (`.pkg`), installed under `/Library/Ossec` | 4.9.1 (`.msi`), service `WazuhSvc` |
 | Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
 | Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM; it reports a change at once and an unchanged result once a day, and reads Windows Home's Device encryption through WMI |
+| SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | none | `sca_soc2_windows.yml` with `-soc2` |
 | Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe` |
 | Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
 

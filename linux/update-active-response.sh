@@ -26,4 +26,15 @@ for script in nixguard-remediate.sh nixguard-unblock-ip.sh nixguard-harden.sh ni
     fi
     rm -f "$tmp"
 done
+# The post-quantum readiness checks (an SCA policy). The agent loads a new policy when it restarts: use "Re-scan now"
+# in NixGuard's Hardening tab, or run systemctl restart wazuh-agent.
+SCA_DIR="/var/ossec/ruleset/sca"
+tmp=$(mktemp)
+if [ -d "$SCA_DIR" ] && curl -fsSL -o "$tmp" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_pqc_linux.yml" && grep -q '^policy:' "$tmp"; then
+    install -m 640 -o root -g wazuh "$tmp" "$SCA_DIR/sca_pqc_linux.yml"
+    echo "Updated $SCA_DIR/sca_pqc_linux.yml (loads at the agent's next restart)"
+else
+    echo "WARNING: could not install the post-quantum readiness checks; the scripts above are updated." >&2
+fi
+rm -f "$tmp"
 echo "NixGuard active-response scripts are up to date."
