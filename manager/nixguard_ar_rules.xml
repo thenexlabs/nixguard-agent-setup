@@ -20,7 +20,7 @@
     systemctl restart wazuh-manager
   Check: /var/ossec/bin/wazuh-logtest, paste the example line above, expect rule id 100910, level 5, and
   "Alert to be generated".
-  IDs 100910-100921 must not be used by another custom rule on that manager. A manager whose log_alert_level is above
+  IDs 100910-100921 and 100930-100937 must not be used by another custom rule on that manager. A manager whose log_alert_level is above
   5 still drops the success results: raise these levels to match it rather than lowering the threshold.
 -->
 <group name="nixguard,active_response,">
@@ -111,6 +111,98 @@
     <field name="nixguard.action">^drill$</field>
     <field name="nixguard.result">^failure$</field>
     <description>NixGuard: could not run attack drill $(nixguard.target) on the endpoint ($(nixguard.reason))</description>
+  </rule>
+
+</group>
+
+<!--
+  ARTEX and AI-driven intrusion rules (IDs 100930-100939). Unlike the results above, these are attack alerts: they are
+  NOT in the active_response group, so NixGuard plans a fix for them like any other alert.
+
+  Sources: Microsoft Threat Intelligence, "What defenders need to know about ARTEX" (2026-11-25). The only network
+  indicators it published are the tool's HTTP user agents (artex-enrich/*, norma/*) and its use of webhook.site for
+  out-of-band callbacks, plus the Defender detection name Behavior:Win64/ArtexAI. No IP addresses or file hashes were
+  published, so none are listed here. The rest are the post-exploitation steps the report describes: a web shell dropped
+  in a web root, and persistence (cron, systemd, SSH keys, preload, Windows Run keys).
+
+  The web-root rules need file integrity monitoring on the web roots, which the NixGuard agent setup scripts turn on
+  (linux/agent-automatic-setup.sh, windows/agent-automatic-setup.ps1). The persistence rules use folders those scripts
+  already watch (/etc, /root, /home) and the Run keys Wazuh's Windows agent watches by default.
+-->
+<group name="nixguard,artex,attack,">
+
+  <rule id="100930" level="12">
+    <if_group>accesslog</if_group>
+    <regex type="pcre2">(?i)"(?:artex-enrich|norma)/</regex>
+    <description>NixGuard: ARTEX attack tool request from $(srcip) (user agent artex-enrich or norma)</description>
+    <mitre>
+      <id>T1595</id>
+    </mitre>
+  </rule>
+
+  <rule id="100931" level="10">
+    <if_group>accesslog</if_group>
+    <match>webhook.site</match>
+    <description>NixGuard: request from $(srcip) carries a webhook.site callback, an out-of-band exploit test ARTEX uses</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+  </rule>
+
+  <rule id="100932" level="14">
+    <if_group>windows_defender</if_group>
+    <field name="win.system.message" type="pcre2">(?i)ArtexAI</field>
+    <description>NixGuard: Microsoft Defender detected ARTEX (Behavior:Win64/ArtexAI)</description>
+    <mitre>
+      <id>T1059</id>
+    </mitre>
+  </rule>
+
+  <rule id="100933" level="12">
+    <if_sid>554</if_sid>
+    <field name="file" type="pcre2">(?i)^(?:/var/www|/srv/www|/srv/http|/usr/share/nginx/html|/var/lib/tomcat\d*/webapps|/opt/tomcat\d*/webapps|c:\\inetpub\\wwwroot)[/\\].*\.(?:php\d?|phtml|phar|jsp|jspx|asp|aspx|ashx|asmx|cer|cfm|cgi|pl|py|sh)$</field>
+    <description>NixGuard: new script $(file) in a web root, a possible web shell</description>
+    <mitre>
+      <id>T1505.003</id>
+    </mitre>
+  </rule>
+
+  <rule id="100934" level="10">
+    <if_sid>550</if_sid>
+    <field name="file" type="pcre2">(?i)^(?:/var/www|/srv/www|/srv/http|/usr/share/nginx/html|/var/lib/tomcat\d*/webapps|/opt/tomcat\d*/webapps|c:\\inetpub\\wwwroot)[/\\].*\.(?:php\d?|phtml|phar|jsp|jspx|asp|aspx|ashx|asmx|cer|cfm|cgi|pl|py|sh)$</field>
+    <description>NixGuard: script $(file) in a web root changed, check it is not a web shell</description>
+    <mitre>
+      <id>T1505.003</id>
+    </mitre>
+  </rule>
+
+  <rule id="100935" level="10">
+    <if_sid>550,554</if_sid>
+    <field name="file" type="pcre2">^(?:/etc/cron\.d/|/etc/cron\.(?:hourly|daily|weekly|monthly)/|/etc/crontab$|/var/spool/cron/|/etc/systemd/system/|/etc/init\.d/|/etc/rc\.local$|/etc/profile\.d/)</field>
+    <description>NixGuard: new or changed start-up job $(file), a common way to keep access</description>
+    <mitre>
+      <id>T1053.003</id>
+      <id>T1543.002</id>
+    </mitre>
+  </rule>
+
+  <rule id="100936" level="12">
+    <if_sid>550,554</if_sid>
+    <field name="file" type="pcre2">(?:/\.ssh/authorized_keys2?$|^/etc/ld\.so\.preload$)</field>
+    <description>NixGuard: $(file) changed: a new SSH key or preloaded library gives an attacker a way back in</description>
+    <mitre>
+      <id>T1098.004</id>
+      <id>T1574.006</id>
+    </mitre>
+  </rule>
+
+  <rule id="100937" level="10">
+    <if_sid>750,752</if_sid>
+    <field name="file" type="pcre2">(?i)\\Microsoft\\Windows\\CurrentVersion\\Run(?:Once)?$</field>
+    <description>NixGuard: a program was added to a Windows Run key ($(file)), a common way to keep access</description>
+    <mitre>
+      <id>T1547.001</id>
+    </mitre>
   </rule>
 
 </group>
