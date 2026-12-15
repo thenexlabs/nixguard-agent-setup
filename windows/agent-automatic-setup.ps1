@@ -330,6 +330,19 @@ if ($commentNode) {
     $syscheckNode.AppendChild($fragment) | Out-Null
 }
 
+# Web roots, watched in real time so a dropped web shell raises an alert at once (manager rules 100933/100934,
+# nixguard_ar_rules.xml). Only folders that exist on this machine are added, once.
+foreach ($webRoot in @("$env:SystemDrive\inetpub\wwwroot")) {
+    if ((Test-Path -LiteralPath $webRoot) -and -not ($syscheckNode.directories | Where-Object { $_.'#text' -eq $webRoot })) {
+        $webNode = $ossecConf.CreateElement("directories")
+        $webNode.SetAttribute("check_all", "yes")
+        $webNode.SetAttribute("realtime", "yes")
+        $webNode.InnerText = $webRoot
+        $syscheckNode.AppendChild($webNode) | Out-Null
+        Write-Host "Added file integrity monitoring for the web root '$webRoot'."
+    }
+}
+
 # ====================================================================================
 # --- FIX #1: OPTIMIZE SYSCHECK CPU/IO PERFORMANCE (WINDOWS) ---
 # ====================================================================================

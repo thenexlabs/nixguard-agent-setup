@@ -123,6 +123,10 @@ configure_syscheck_and_enrollment() {
     <directories check_all="yes" realtime="yes">/etc,/usr/bin,/usr/sbin</directories>
     <directories check_all="yes" realtime="yes">/root</directories>
     <directories check_all="yes" realtime="no">/home</directories>
+    <!-- Web roots and cron spools, in real time: a dropped web shell or cron job raises an alert at once
+         (manager rules 100933-100935, nixguard_ar_rules.xml). Folders that do not exist are skipped by the agent. -->
+    <directories check_all="yes" realtime="yes">/var/www,/srv/www,/srv/http,/usr/share/nginx/html</directories>
+    <directories check_all="yes" realtime="yes">/var/spool/cron</directories>
 
     <!-- CRITICAL SYSTEM VOLATILE DIRECTORIES TO IGNORE -->
     <ignore>/proc</ignore>

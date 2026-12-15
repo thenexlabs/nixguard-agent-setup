@@ -108,6 +108,25 @@ the alerts index. Rule 657 is level 3, and a manager whose `log_alert_level` is 
 managers use 4) never stores it, so install `manager/nixguard_ar_rules.xml` on the manager: it raises the results to
 level 5 (success) and 7 (failure). Install steps are in the file.
 
+The same file carries NixGuard's ARTEX attack rules (100930-100937, group `artex`), on by default wherever the file is
+installed. They are attack alerts, not results, so NixGuard plans a fix for them:
+
+| Rule | Level | Fires on |
+|---|---|---|
+| 100930 | 12 | A web request with the ARTEX user agent `artex-enrich/*` or `norma/*` (Microsoft, 2026-11-25) |
+| 100931 | 10 | A web request carrying a `webhook.site` callback (ARTEX's out-of-band exploit test) |
+| 100932 | 14 | Microsoft Defender's `Behavior:Win64/ArtexAI` detection |
+| 100933 / 100934 | 12 / 10 | A new / changed script (`.php`, `.jsp`, `.aspx` and similar) in a web root: a possible web shell |
+| 100935 | 10 | A new or changed cron job, systemd unit, init script, `rc.local` or `profile.d` file |
+| 100936 | 12 | A changed `authorized_keys` or `/etc/ld.so.preload` |
+| 100937 | 10 | A program added to a Windows `Run` / `RunOnce` key |
+
+The setup scripts watch the web roots in real time (`/var/www`, `/srv/www`, `/srv/http`, `/usr/share/nginx/html`,
+`/var/spool/cron`; `C:\inetpub\wwwroot` when it exists). A web root created after the agent starts is picked up at the
+next full scan (12 hours). The `cron-persist` attack drill now also raises 100935, which is the point of the drill.
+Checked on a Wazuh 4.9.2 manager: 100930, 100931, 100933-100936 fired on real log lines and file changes;
+100932 and 100937 pass the manager's configuration check but were not fired (no Windows host).
+
 `nixguard-unblock-ip` removes only what `nixguard-remediate` added (iptables rules tagged `nixguard-block`, its exact
 firewalld rich rule, its pf rule, the `NixGuard Block <ip>` Windows rule) and reports the same way. It is a separate
 script, so an endpoint that does not have it does nothing when asked to unblock. Both accept only an IPv4 address.
