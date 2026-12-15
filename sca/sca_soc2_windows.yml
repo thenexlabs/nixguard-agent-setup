@@ -1,7 +1,7 @@
 #
 # NixGuard SOC 2 Readiness Assessment Policy for Windows
 #
-# Version: 1.0 (Definitive Working Version)
+# Version: 1.1 (2026-12-15: checks 3003-3005 read the real settings: net accounts, auditpol)
 #
 
 policy:
@@ -41,9 +41,10 @@ checks:
     compliance:
       - tsc: ["CC6.2"]
     rules:
-      # CORRECTED: Uses a direct registry check, which is more robust and valid syntax.
-      - 'c:reg query "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" /v "LimitBlankPasswordUse" -> r:LimitBlankPasswordUse\s+REG_DWORD\s+0x1 && c:reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Network" /v MinPwdLen -> n:(\d+) compare >= 8'
-    condition: "any"
+      # The real local policy, as "net accounts" reports it (Windows keeps it in the SAM, not in the registry; the old
+      # MinPwdLen value under Policies\Network is a Windows 9x setting that nothing sets). English Windows output.
+      - 'c:net.exe accounts -> n:^Minimum password length:\s+(\d+) compare >= 8'
+    condition: "all"
 
   - id: 3004
     title: "Account lockout policy is configured"
@@ -52,9 +53,9 @@ checks:
     compliance:
       - tsc: ["CC6.2"]
     rules:
-      # CORRECTED: Uses a direct registry check, which is more robust and valid syntax.
-      - 'c:reg query "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" /v "LockoutBadCount" -> n:(\d+) compare > 0'
-      - 'c:reg query "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" /v "LockoutBadCount" -> n:(\d+) compare <= 5'
+      # The real local policy, as "net accounts" reports it ("Never" when the threshold is 0, so no number matches).
+      - 'c:net.exe accounts -> n:^Lockout threshold:\s+(\d+) compare > 0'
+      - 'c:net.exe accounts -> n:^Lockout threshold:\s+(\d+) compare <= 5'
     condition: "all"
 
   - id: 3005
@@ -64,8 +65,8 @@ checks:
     compliance:
       - tsc: ["CC7.1", "CC7.2"]
     rules:
-      # CORRECTED: The check for command existence is now part of the rule itself.
-      - 'c:auditpol.exe -> n:0 && c:auditpol /get /subcategory:"Logon" /r -> r:Success and Failure'
+      # Wazuh's own CIS policy reads it the same way (check 26148).
+      - 'c:auditpol.exe /get /subcategory:"Logon" -> r:Success and Failure'
     condition: "all"
 
   - id: 3006
