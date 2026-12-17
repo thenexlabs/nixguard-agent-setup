@@ -1,6 +1,6 @@
 # Updates only NixGuard's active-response programs on a Windows endpoint that already runs the NixGuard Wazuh agent.
 # The setup script builds these once, at install, and re-running it reinstalls (and re-enrolls) the agent; this rebuilds
-# just nixguard-remediate.exe, nixguard-unblock-ip.exe and nixguard-encryption.exe with the Python and PyInstaller the setup script installed.
+# just nixguard-remediate.exe, nixguard-unblock-ip.exe, nixguard-encryption.exe and nixguard-protection.exe with the Python and PyInstaller the setup script installed.
 # Run in PowerShell as Administrator:
 #   Invoke-WebRequest -Uri https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/update-active-response.ps1 -OutFile update-active-response.ps1
 #   powershell -ExecutionPolicy Bypass -File .\update-active-response.ps1
@@ -16,7 +16,7 @@ $work = Join-Path -Path $env:TEMP -ChildPath ("nixguard-ar-" + [guid]::NewGuid()
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Set-Location -Path $work
-    foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption')) {
+    foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection')) {
         $source = Join-Path -Path $work -ChildPath "$name.py"
         Invoke-WebRequest -Uri "$baseUrl/$name.py" -OutFile $source -UseBasicParsing
         py -m PyInstaller -F $source | Out-Null

@@ -84,7 +84,7 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
-`nixguard-unblock-ip`, (Linux) `nixguard-harden` and `nixguard-patch`, and (Windows) `nixguard-encryption` onto an endpoint that is already enrolled, run the update script for its platform (as root or
+`nixguard-unblock-ip`, (Linux) `nixguard-harden` and `nixguard-patch`, and (Windows) `nixguard-encryption` and `nixguard-protection` onto an endpoint that is already enrolled, run the update script for its platform (as root or
 Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart.
 
 | Platform | Command |
@@ -249,6 +249,34 @@ It never reads or logs a recovery key, only whether one exists. Besides `result`
 Checks: `python3 -m unittest discover -s tests -p "test_*.py"` (fake PowerShell and manage-bde; every reason, the
 exact manage-bde arguments, and refused input). Not yet run on a real Windows machine.
 
+### Defender and firewall (Windows)
+
+`windows/active-response/nixguard-protection.py` (built to `nixguard-protection.exe`) checks Microsoft Defender
+real-time protection and Windows Firewall, or turns one of them back on, for the NixGuard fix plan behind the alerts
+"Defender real-time protection was turned off" and "Windows Firewall was turned off". NixGuard sends
+`!nixguard-protection.exe` with `[<op>, <run id>]`, where op is `check`, `defender-on` or `firewall-on`. It reads the
+state with `Get-MpComputerStatus`, `Get-NetFirewallProfile -PolicyStore ActiveStore` (what Windows applies, group policy
+included), the Defender and firewall policy keys, and Windows Security Center's list of antivirus and firewall products.
+
+| Op | Result `success` | Result `failure` |
+|---|---|---|
+| `check` | `protected` (real-time protection on, all three firewall profiles on), `other-antivirus` (Defender passive because another antivirus is active; firewall on) | `defender-off`, `firewall-off`, `defender-and-firewall-off`, `defender-passive`, `defender-unavailable`, `firewall-unavailable`, `not-windows`, `error` |
+| `defender-on` | `already-on`, `turned-on` (ran `Set-MpPreference -DisableRealtimeMonitoring $false` and read it back as on) | `defender-passive`, `defender-unavailable`, `managed-by-policy`, `tamper-protection`, `not-in-effect`, `not-windows`, `error` |
+| `firewall-on` | `already-on`, `turned-on` (ran `Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True` and read all three back as on) | `firewall-unavailable`, `managed-by-policy`, `other-firewall`, `not-in-effect`, `not-windows`, `error` |
+
+Any other op fails with `invalid-operation`. It never turns anything off, and changes nothing when the change would not
+hold or could break what the owner chose: Defender in passive mode (another antivirus is the active one), tamper
+protection on (the owner turns real-time protection on in Windows Security), a group policy or MDM policy that turns
+it off (change the policy), or another firewall product registered with Security Center. Besides `result` and
+`reason`, the result line (action `protection`, target the op) carries `defender` (`on`, `off`, `unknown`),
+`defender_mode` (`active`, `passive`, `not-running`, `unknown`), `tamper_protection`, `defender_policy` (`yes`, `no`,
+`unknown`), `other_antivirus`, `firewall` (`on`, `off`, `partial`, `unknown`), `firewall_off` (the profiles that are
+off, for example `private,public`), `firewall_policy` and `other_firewall`; manager rules 100924 (success) and 100925
+(failure) store it. An enrolled endpoint gets it by running `update-active-response.ps1` as Administrator.
+
+Checks: `python3 -m unittest discover -s tests -p "test_*.py"` (fake PowerShell; every reason, the exact two change
+commands, that the read script changes nothing, and refused input). Not yet run on a real Windows machine.
+
 ### Verify the agent is running
 
 - Linux: `systemctl status wazuh-agent` (logs: `journalctl -u wazuh-agent`)
@@ -263,7 +291,7 @@ exact manage-bde arguments, and refused input). Not yet run on a real Windows ma
 | Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
 | Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM; it reports a change at once and an unchanged result once a day, and reads Windows Home's Device encryption through WMI |
 | SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | none | `sca_soc2_windows.yml` with `-soc2` |
-| Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe` |
+| Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe`, `nixguard-protection.exe` |
 | Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
 
 **Network:** the agent connects outbound to your NixGuard manager using the standard Wazuh agent ports (1514/TCP for events, 1515/TCP for enrollment; the scripts do not change them). During setup the scripts also make HTTPS requests to `packages.wazuh.com`, `raw.githubusercontent.com` (this repository) and on Windows `python.org` and PyPI. No inbound ports are opened.
