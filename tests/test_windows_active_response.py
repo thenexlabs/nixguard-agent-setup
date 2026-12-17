@@ -1,6 +1,7 @@
-# Unit checks for windows/active-response/nixguard-remediate.py (IP block), nixguard-unblock-ip.py and
-# nixguard-encryption.py, runnable on any OS: subprocess.run is replaced by a fake netsh (rules kept in memory) or a fake
-# PowerShell and manage-bde (a drive state kept in memory), and the log goes to a temp file.
+# Unit checks for windows/active-response/nixguard-remediate.py (IP block), nixguard-unblock-ip.py,
+# nixguard-encryption.py and nixguard-protection.py, runnable on any OS: subprocess.run is replaced by a fake netsh
+# (rules kept in memory) or a fake PowerShell and manage-bde (a drive or protection state kept in memory), and the log
+# goes to a temp file.
 # Run: python3 -m unittest discover -s tests -p "test_*.py"
 import importlib.util
 import io
@@ -13,7 +14,7 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RESULT_LINE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} active-response/bin/nixguard-(remediate|unblock-ip|encryption): (\{.*\})$")
+RESULT_LINE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} active-response/bin/nixguard-(remediate|unblock-ip|encryption|protection): (\{.*\})$")
 RUN = "ngr-0123456789abcdef0123"
 
 
@@ -235,6 +236,206 @@ class Encryption(Base):
             source = f.read()
         reasons = set(re.findall(r'"(?:success|failure)", "([^"]+)"', source))
         self.assertTrue(reasons)
+        for reason in reasons:
+            self.assertRegex(reason, r"^[a-z]+(-[a-z]+)*$")
+
+
+DEFENDER_ON = "$ErrorActionPreference = 'Stop'; Set-MpPreference -DisableRealtimeMonitoring $false"
+FIREWALL_ON = "$ErrorActionPreference = 'Stop'; Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True"
+
+
+class FakeProtection:
+    """Stands in for powershell.exe: prints the protection state for the read script, and applies the two changes."""
+
+    def __init__(self, defender_works=True, firewall_works=True, unreadable=False, **state):
+        self.state = {"rtp": True, "mode": "Normal", "tamper": False, "av_enabled": True, "defender_policy": False,
+                      "fw_domain": True, "fw_private": True, "fw_public": True, "fw_policy_domain": False,
+                      "fw_policy_private": False, "fw_policy_public": False, "other_av": False, "other_fw": False}
+        self.state.update(state)
+        self.defender_works, self.firewall_works, self.unreadable = defender_works, firewall_works, unreadable
+        self.calls = []
+
+    def changes(self):
+        return [c[6] for c in self.calls if c[6] in (DEFENDER_ON, FIREWALL_ON)]
+
+    def reads(self):
+        return [c for c in self.calls if c[6] not in (DEFENDER_ON, FIREWALL_ON)]
+
+    def __call__(self, args, **kwargs):
+        self.calls.append(args)
+        assert args[0] == POWERSHELL, args
+        assert args[1:6] == ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"], args
+        assert len(args) == 7 and "\n" not in args[6] and '"' not in args[6], "each script is one fixed line"
+        assert "shell" not in kwargs, "never through a shell"
+        command = args[6]
+        if command == DEFENDER_ON:
+            if self.defender_works:
+                self.state["rtp"] = True
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+        if command == FIREWALL_ON:
+            if self.firewall_works:
+                self.state.update(fw_domain=True, fw_private=True, fw_public=True)
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+        # The read script only reads: no Set-, Disable-, Remove-, Stop- or New- cmdlet, no -Enabled.
+        assert not re.search(r"\b(?:Set|Disable|Enable|Remove|Stop|New)-[A-Z]|-Enabled", command), command
+        assert "ActiveStore" in command and "AMRunningMode" in command and "IsTamperProtected" in command
+        if self.unreadable:
+            return mock.Mock(returncode=1, stdout=b"", stderr=b"boom")
+        return mock.Mock(returncode=0, stdout=(json.dumps(self.state) + "\r\n").encode(), stderr=b"")
+
+
+class Protection(Base):
+    def run_prot(self, extra_args, fake, platform="win32"):
+        with mock.patch.object(sys, "platform", platform):
+            return self.run_script("nixguard-protection", extra_args, fake, WINDOWS)
+
+    def outcome(self, r):
+        return r["nixguard"]["result"], r["nixguard"]["reason"]
+
+    def test_check_protected(self):
+        fake = FakeProtection()
+        r = self.run_prot(["check", RUN], fake)
+        self.assertEqual(r["command"], "add")
+        self.assertEqual(r["parameters"], {"program": "nixguard-protection"})
+        self.assertEqual(r["nixguard"], {"action": "protection", "target": "check", "run": RUN, "result": "success",
+                                         "reason": "protected", "defender": "on", "defender_mode": "active",
+                                         "tamper_protection": "off", "defender_policy": "no", "other_antivirus": "no",
+                                         "firewall": "on", "firewall_off": "", "firewall_policy": "no",
+                                         "other_firewall": "no"})
+        self.assertEqual(fake.changes(), [])
+
+    def test_check_reports_what_is_off(self):
+        for state, reason in [({"rtp": False}, "defender-off"),
+                              ({"fw_public": False}, "firewall-off"),
+                              ({"rtp": False, "fw_domain": False, "fw_private": False, "fw_public": False}, "defender-and-firewall-off"),
+                              ({"rtp": None, "mode": None}, "defender-unavailable"),
+                              ({"fw_domain": None, "fw_private": None, "fw_public": None}, "firewall-unavailable"),
+                              ({"rtp": False, "mode": "Passive Mode", "other_av": None}, "defender-passive")]:
+            fake = FakeProtection(**state)
+            r = self.run_prot(["check", RUN], fake)
+            self.assertEqual(self.outcome(r), ("failure", reason), state)
+            self.assertEqual(fake.changes(), [], state)
+
+    def test_check_another_antivirus_counts(self):
+        r = self.run_prot(["check", RUN], FakeProtection(rtp=False, mode="Passive Mode", other_av=True))
+        self.assertEqual(self.outcome(r), ("success", "other-antivirus"))
+        self.assertEqual((r["nixguard"]["defender"], r["nixguard"]["defender_mode"], r["nixguard"]["other_antivirus"]), ("off", "passive", "yes"))
+
+    def test_firewall_fields(self):
+        r = self.run_prot(["check", RUN], FakeProtection(fw_private=False, fw_public=False, fw_policy_public=True))
+        self.assertEqual((r["nixguard"]["firewall"], r["nixguard"]["firewall_off"], r["nixguard"]["firewall_policy"]),
+                         ("partial", "private,public", "yes"))
+
+    def test_defender_on_turns_it_on(self):
+        fake = FakeProtection(rtp=False)
+        r = self.run_prot(["defender-on", RUN], fake)
+        self.assertEqual(self.outcome(r), ("success", "turned-on"))
+        self.assertEqual((r["nixguard"]["target"], r["nixguard"]["defender"]), ("defender-on", "on"))
+        self.assertEqual(fake.changes(), [DEFENDER_ON])
+        self.assertEqual(len(fake.reads()), 2, "the state is read back after the change")
+
+    def test_defender_on_already_on(self):
+        fake = FakeProtection()
+        self.assertEqual(self.outcome(self.run_prot(["defender-on", RUN], fake)), ("success", "already-on"))
+        self.assertEqual(fake.changes(), [])
+
+    def test_defender_on_refusals(self):
+        for state, reason in [({"mode": "Passive Mode", "other_av": True}, "defender-passive"),
+                              ({"mode": "SxS Passive Mode"}, "defender-passive"),
+                              ({"mode": "EDR Block Mode"}, "defender-passive"),
+                              ({"rtp": None, "mode": None}, "defender-unavailable"),
+                              ({"av_enabled": False}, "defender-unavailable"),
+                              ({"mode": "Not running"}, "defender-unavailable"),
+                              ({"defender_policy": True}, "managed-by-policy"),
+                              ({"tamper": True}, "tamper-protection")]:
+            fake = FakeProtection(**{"rtp": False, **state})
+            r = self.run_prot(["defender-on", RUN], fake)
+            self.assertEqual(self.outcome(r), ("failure", reason), state)
+            self.assertEqual(fake.changes(), [], state)
+
+    def test_defender_on_not_in_effect(self):
+        fake = FakeProtection(rtp=False, defender_works=False)
+        r = self.run_prot(["defender-on", RUN], fake)
+        self.assertEqual(self.outcome(r), ("failure", "not-in-effect"))
+        self.assertEqual((fake.changes(), r["nixguard"]["defender"]), ([DEFENDER_ON], "off"))
+
+    def test_firewall_on_turns_it_on(self):
+        fake = FakeProtection(fw_private=False, fw_public=False)
+        r = self.run_prot(["firewall-on", RUN], fake)
+        self.assertEqual(self.outcome(r), ("success", "turned-on"))
+        self.assertEqual((r["nixguard"]["firewall"], r["nixguard"]["firewall_off"]), ("on", ""))
+        self.assertEqual(fake.changes(), [FIREWALL_ON])
+        self.assertEqual(len(fake.reads()), 2)
+
+    def test_firewall_on_leaves_defender_alone(self):
+        fake = FakeProtection(rtp=False, fw_public=False)
+        r = self.run_prot(["firewall-on", RUN], fake)
+        self.assertEqual(self.outcome(r), ("success", "turned-on"))
+        self.assertEqual((fake.changes(), r["nixguard"]["defender"]), ([FIREWALL_ON], "off"))
+
+    def test_firewall_on_already_on(self):
+        fake = FakeProtection(rtp=False)
+        self.assertEqual(self.outcome(self.run_prot(["firewall-on", RUN], fake)), ("success", "already-on"))
+        self.assertEqual(fake.changes(), [])
+
+    def test_firewall_on_refusals(self):
+        for state, reason in [({"fw_public": None}, "firewall-unavailable"),
+                              ({"fw_public": False, "fw_policy_public": True}, "managed-by-policy"),
+                              ({"fw_domain": False, "other_fw": True}, "other-firewall")]:
+            fake = FakeProtection(**state)
+            r = self.run_prot(["firewall-on", RUN], fake)
+            self.assertEqual(self.outcome(r), ("failure", reason), state)
+            self.assertEqual(fake.changes(), [], state)
+
+    def test_firewall_policy_on_a_profile_that_is_on_does_not_block(self):
+        fake = FakeProtection(fw_domain=False, fw_policy_public=True)
+        self.assertEqual(self.outcome(self.run_prot(["firewall-on", RUN], fake)), ("success", "turned-on"))
+
+    def test_firewall_on_not_in_effect(self):
+        fake = FakeProtection(fw_domain=False, firewall_works=False)
+        r = self.run_prot(["firewall-on", RUN], fake)
+        self.assertEqual(self.outcome(r), ("failure", "not-in-effect"))
+        self.assertEqual(r["nixguard"]["firewall_off"], "domain")
+
+    def test_invalid_operation(self):
+        for bad in ["defender-off", "firewall-off", "off", "disable", "check; Set-MpPreference -DisableRealtimeMonitoring $true",
+                    "Defender-On", "", None, ["check"], 1]:
+            fake = FakeProtection()
+            r = self.run_prot([bad, RUN], fake)
+            self.assertEqual((r["nixguard"]["result"], r["nixguard"]["reason"], r["nixguard"]["target"]), ("failure", "invalid-operation", ""), bad)
+            self.assertEqual(fake.calls, [], bad)
+
+    def test_not_windows(self):
+        for op in ["check", "defender-on", "firewall-on"]:
+            fake = FakeProtection(rtp=False)
+            r = self.run_prot([op, RUN], fake, platform="linux")
+            self.assertEqual(self.outcome(r), ("failure", "not-windows"), op)
+            self.assertEqual(fake.calls, [], op)
+
+    def test_bad_run_id_is_dropped(self):
+        for bad in ["ngr-XYZ", "ngr-0123456789abcdef\"}", "$(id)", 5]:
+            r = self.run_prot(["check", bad], FakeProtection())
+            self.assertEqual((r["nixguard"]["run"], r["nixguard"]["reason"]), ("", "protected"))
+
+    def test_unreadable_state_is_an_error(self):
+        fake = FakeProtection(rtp=False, unreadable=True)
+        r = self.run_prot(["defender-on", RUN], fake)
+        self.assertEqual((self.outcome(r), r["nixguard"]["defender"]), (("failure", "error"), "unknown"))
+        self.assertEqual(fake.changes(), [])
+
+    def test_never_turns_anything_off(self):
+        module = load("nixguard-protection")
+        self.assertEqual((module.PS_DEFENDER_ON, module.PS_FIREWALL_ON), (DEFENDER_ON, FIREWALL_ON))
+        with open(os.path.join(ROOT, "windows", "active-response", "nixguard-protection.py")) as f:
+            source = f.read()
+        for bad in ("DisableRealtimeMonitoring $true", "-Enabled False", "netsh", "shell=True", "manage-bde"):
+            self.assertNotIn(bad, source)
+
+    def test_every_reason_is_a_plain_word(self):
+        with open(os.path.join(ROOT, "windows", "active-response", "nixguard-protection.py")) as f:
+            source = f.read()
+        reasons = set(re.findall(r'"(?:success|failure)", "([^"]+)"', source)) | set(re.findall(r'return "([a-z-]+)"', source))
+        self.assertGreaterEqual(len(reasons), 10)
         for reason in reasons:
             self.assertRegex(reason, r"^[a-z]+(-[a-z]+)*$")
 

@@ -482,6 +482,14 @@ Invoke-Expression -Command "py -m PyInstaller -F $encryptionPath"
 Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-encryption.exe") -Destination $destDir -Force
 Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-encryption.spec") -ErrorAction SilentlyContinue
 
+# nixguard-protection.exe checks, or turns back on, Defender real-time protection and Windows Firewall (run from a NixGuard fix plan)
+$protectionUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-protection.py"
+$protectionPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-protection.py"
+Invoke-WebRequest -Uri $protectionUrl -OutFile $protectionPath -UseBasicParsing
+Invoke-Expression -Command "py -m PyInstaller -F $protectionPath"
+Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-protection.exe") -Destination $destDir -Force
+Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-protection.spec") -ErrorAction SilentlyContinue
+
 # Clean up PyInstaller build directories
 $distDir = Join-Path -Path $env:TEMP -ChildPath "dist"
 $buildDir = Join-Path -Path $env:TEMP -ChildPath "build"
