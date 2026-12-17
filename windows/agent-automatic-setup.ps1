@@ -474,6 +474,14 @@ Invoke-Expression -Command "py -m PyInstaller -F $unblockPath"
 Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-unblock-ip.exe") -Destination $destDir -Force
 Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-unblock-ip.spec") -ErrorAction SilentlyContinue
 
+# nixguard-encryption.exe checks, or turns back on, BitLocker protection of the system drive (run from a NixGuard fix plan)
+$encryptionUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-encryption.py"
+$encryptionPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-encryption.py"
+Invoke-WebRequest -Uri $encryptionUrl -OutFile $encryptionPath -UseBasicParsing
+Invoke-Expression -Command "py -m PyInstaller -F $encryptionPath"
+Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-encryption.exe") -Destination $destDir -Force
+Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-encryption.spec") -ErrorAction SilentlyContinue
+
 # Clean up PyInstaller build directories
 $distDir = Join-Path -Path $env:TEMP -ChildPath "dist"
 $buildDir = Join-Path -Path $env:TEMP -ChildPath "build"
