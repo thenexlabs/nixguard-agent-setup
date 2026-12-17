@@ -84,7 +84,7 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
-`nixguard-unblock-ip` and (Linux) `nixguard-harden` and `nixguard-patch` onto an endpoint that is already enrolled, run the update script for its platform (as root or
+`nixguard-unblock-ip`, (Linux) `nixguard-harden` and `nixguard-patch`, and (Windows) `nixguard-encryption` onto an endpoint that is already enrolled, run the update script for its platform (as root or
 Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart.
 
 | Platform | Command |
@@ -226,6 +226,29 @@ are removed at the next run. The result line (action `drill`, target the drill, 
 
 Checks: `bash tests/linux-drill.test.sh` (fake ssh, useradd and userdel; every drill, cleanup and refused input).
 
+### System drive encryption (Windows)
+
+`windows/active-response/nixguard-encryption.py` (built to `nixguard-encryption.exe`) checks BitLocker on the
+endpoint's system drive, or turns its protection back on, for the NixGuard fix plan behind the alert "BitLocker
+protection is OFF". NixGuard sends `!nixguard-encryption.exe` with `[<op>, <run id>]`, where op is `check` or `resume`.
+It reads the state the way `bitlocker_check.ps1` does (the BitLocker PowerShell module, else the
+`Win32_EncryptableVolume` WMI class that Windows Home's Device encryption has), and acts only on `%SystemDrive%`.
+
+| Op | Result `success` | Result `failure` |
+|---|---|---|
+| `check` | `protected` (protection on, fully encrypted, a recovery password exists) | `no-recovery-key`, `protection-off`, `encrypting`, `not-encrypted`, `no-encryption-support`, `error` |
+| `resume` | `already-on`, `resumed` (ran `manage-bde -protectors -enable <drive>` and read protection back as on) | `not-encrypted`, `no-recovery-key`, `not-in-effect`, `no-encryption-support`, `error` |
+
+Any other op fails with `invalid-operation`. It never starts encrypting or decrypting a drive, never turns protection
+off, and does not turn protection on for a drive with no recovery password protector, which could lock the owner out.
+It never reads or logs a recovery key, only whether one exists. Besides `result` and `reason`, the result line
+(action `encryption`, target the op) carries `protection` (`on`, `off`, `unknown`), `volume` (for example
+`fully-encrypted`), `recovery_key` (`present`, `missing`, `unknown`) and `drive`; manager rules 100922 (success) and
+100923 (failure) store it. An enrolled endpoint gets it by running `update-active-response.ps1` as Administrator.
+
+Checks: `python3 -m unittest discover -s tests -p "test_*.py"` (fake PowerShell and manage-bde; every reason, the
+exact manage-bde arguments, and refused input). Not yet run on a real Windows machine.
+
 ### Verify the agent is running
 
 - Linux: `systemctl status wazuh-agent` (logs: `journalctl -u wazuh-agent`)
@@ -240,7 +263,7 @@ Checks: `bash tests/linux-drill.test.sh` (fake ssh, useradd and userdel; every d
 | Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
 | Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM; it reports a change at once and an unchanged result once a day, and reads Windows Home's Device encryption through WMI |
 | SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | none | `sca_soc2_windows.yml` with `-soc2` |
-| Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe` |
+| Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe` |
 | Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
 
 **Network:** the agent connects outbound to your NixGuard manager using the standard Wazuh agent ports (1514/TCP for events, 1515/TCP for enrollment; the scripts do not change them). During setup the scripts also make HTTPS requests to `packages.wazuh.com`, `raw.githubusercontent.com` (this repository) and on Windows `python.org` and PyPI. No inbound ports are opened.
@@ -254,7 +277,7 @@ linux/    agent-automatic-setup.sh, agent-automatic-remove.sh, update-active-res
 mac/      agent-automatic-setup.sh, agent-automatic-remove.sh, update-active-response.sh, active-response/
 windows/  agent-automatic-setup.ps1, agent-automatic-remove.ps1, update-active-response.ps1, active-response/
 manager/  nixguard_ar_rules.xml (Wazuh manager rules that store active-response results at level 5 and 7)
-tests/    checks for the IP block and unblock scripts
+tests/    checks for the active-response scripts, the encryption checks and the manager rules
 ```
 
 ## Security
