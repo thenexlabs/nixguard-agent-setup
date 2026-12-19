@@ -1,7 +1,8 @@
 #!/bin/bash
 # Updates only NixGuard's active-response scripts on a Mac that already runs the NixGuard Wazuh agent.
 # The setup script downloads these scripts once, at install, and re-running it reinstalls (and re-enrolls) the agent;
-# this replaces just the scripts, so the agent keeps its ID and history. No agent restart is needed.
+# this replaces just the scripts, so the agent keeps its ID and history. It also adds the persistence telemetry in
+# mac/config/fim.conf once (the only time it restarts the agent).
 # Run: curl -fsSLO https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/mac/update-active-response.sh
 #      sudo bash update-active-response.sh
 set -eu
@@ -25,4 +26,18 @@ for script in nixguard-remediate.sh nixguard-unblock-ip.sh; do
     fi
     rm -f "$tmp"
 done
-echo "NixGuard active-response scripts are up to date."
+# Persistence and AI agent config telemetry (mac/config/fim.conf), appended once; the agent restarts to load it and
+# keeps its ID.
+CONF="/Library/Ossec/etc/ossec.conf"
+if [ -f "$CONF" ] && ! grep -q "nixguard-mac-persistence" "$CONF"; then
+    tmp=$(mktemp)
+    if curl -fsSL -o "$tmp" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/mac/config/fim.conf" && grep -q "nixguard-mac-persistence" "$tmp"; then
+        cp "$CONF" "$CONF.bak.$(date +%s)"
+        cat "$tmp" >> "$CONF"
+        /Library/Ossec/bin/wazuh-control restart >/dev/null && echo "Added persistence telemetry and restarted the agent"
+    else
+        echo "WARNING: could not download the persistence telemetry config; the scripts above are updated." >&2
+    fi
+    rm -f "$tmp"
+fi
+echo "NixGuard active-response scripts and telemetry are up to date."

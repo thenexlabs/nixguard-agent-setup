@@ -54,7 +54,6 @@ UNBLOCK_SCRIPT_URL="${REPO_BASE_URL}/active-response/nixguard-unblock-ip.sh"
 FILEVAULT_SCRIPT_URL="${REPO_BASE_URL}/active-response/filevault_check.sh"
 
 FIM_CONF_URL="${REPO_BASE_URL}/config/fim.conf"
-FILEVAULT_CONF_URL="${REPO_BASE_URL}/config/filevault.conf"
 
 
 # --- 4. Uninstall Existing Agent (for Idempotency) ---
@@ -121,10 +120,20 @@ configure_ossec_conf() {
     fi
     echo "Configuration file found and is not empty."
 
-    echo "Applying File Integrity Monitoring (FIM) rules by downloading config..."
-    curl -fsS "$FIM_CONF_URL" >> "$ossecConfPath" || echo "Warning: FIM config not available; keeping the default." >&2
-    
-    echo "Custom FIM configuration applied successfully."
+    # launchd persistence folders and AI agent configs (file integrity monitoring), plus a 10-minute list of launchd
+    # plist names. Appended once; mac/config/fim.conf says what it collects.
+    echo "Applying NixGuard file integrity monitoring and persistence telemetry..."
+    local fimTmp
+    fimTmp=$(mktemp)
+    if grep -q "nixguard-mac-persistence" "$ossecConfPath"; then
+        echo "Already applied."
+    elif curl -fsS -o "$fimTmp" "$FIM_CONF_URL" && grep -q "nixguard-mac-persistence" "$fimTmp"; then
+        cat "$fimTmp" >> "$ossecConfPath"
+        echo "Custom FIM configuration applied successfully."
+    else
+        echo "Warning: FIM config not available; keeping the default." >&2
+    fi
+    rm -f "$fimTmp"
 }
 
 # --- NEW: CPU/IO Performance Optimization Function (macOS) ---
@@ -133,9 +142,10 @@ optimize_syscheck_performance() {
     local ossecConfPath="/Library/Ossec/etc/ossec.conf"
     
     # Use perl for robust, cross-platform in-place XML manipulation (bypasses macOS sed quirks)
-    perl -i -pe 's|<syscheck>|<syscheck>\n    <max_eps>50</max_eps>\n    <frequency>43200</frequency>\n    <process_priority>10</process_priority>\n    <sleep>20</sleep>\n    <scan_on_start>no</scan_on_start>|g' "$ossecConfPath"
-    perl -i -pe 's|</syscheck>|    <nodiff>/bin</nodiff>\n    <nodiff>/sbin</nodiff>\n    <nodiff>/usr/bin</nodiff>\n    <nodiff>/usr/sbin</nodiff>\n  </syscheck>|g' "$ossecConfPath"
-    perl -i -pe 's|</syscheck>|    <ignore type="sregex">node_modules</ignore>\n    <ignore type="sregex">\\.git</ignore>\n    <ignore type="sregex">Library/Caches</ignore>\n    <ignore type="sregex">/private/var/folders</ignore>\n  </syscheck>|g' "$ossecConfPath"
+    # -0 and no /g: only the first <syscheck> block (the agent's own), not the one fim.conf appends.
+    perl -0 -i -pe 's|<syscheck>|<syscheck>\n    <max_eps>50</max_eps>\n    <frequency>43200</frequency>\n    <process_priority>10</process_priority>\n    <sleep>20</sleep>\n    <scan_on_start>no</scan_on_start>|' "$ossecConfPath"
+    perl -0 -i -pe 's|</syscheck>|    <nodiff>/bin</nodiff>\n    <nodiff>/sbin</nodiff>\n    <nodiff>/usr/bin</nodiff>\n    <nodiff>/usr/sbin</nodiff>\n  </syscheck>|' "$ossecConfPath"
+    perl -0 -i -pe 's|</syscheck>|    <ignore type="sregex">node_modules</ignore>\n    <ignore type="sregex">\\.git</ignore>\n    <ignore type="sregex">Library/Caches</ignore>\n    <ignore type="sregex">/private/var/folders</ignore>\n  </syscheck>|' "$ossecConfPath"
     
     echo "Syscheck performance optimized."
 }
