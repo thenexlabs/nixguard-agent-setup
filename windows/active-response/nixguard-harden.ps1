@@ -376,7 +376,7 @@ function Invoke-FixWinSmbLegacyOff([string]$Mode) {
             return ($client -and (Test-NgRegAbsentOr $script:SMB_SERVER 'SMB1' 0) -and (Test-NgRegIs $script:LANMAN_POLICY 'AllowInsecureGuestAuth' 0))
         }
         'apply' {
-            if (Test-NgSmb1InUse) { return 'smb1-in-use' }
+            if (Test-NgSmb1InUse) { return 'legacy-smb-in-use' }
             if (Test-NgPolicyOwned $script:LANMAN_POLICY 'AllowInsecureGuestAuth' 0) { return 'managed-by-policy' }
             if (-not (Test-NgRegAbsentOr $script:SMB_SERVER 'SMB1' 0)) { Set-NgSavedReg 'win-smb-legacy-off' $script:SMB_SERVER 'SMB1' 'DWord' 0 }
             if ((Test-NgKey $script:SMB1_CLIENT) -and -not (Test-NgRegAbsentOr $script:SMB1_CLIENT 'Start' 4)) {

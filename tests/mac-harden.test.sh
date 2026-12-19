@@ -234,7 +234,7 @@ run apply mac-login-message 'ngr-XYZ","x":"'; check "bad run id dropped" "" "$(r
 check "bad run id still runs" applied "$(result nixguard.reason)"
 
 # Every reason the script can write is a plain word.
-for r in $(grep -oE "(finish (success|failure) |refuse )[a-z-]+" "$SCRIPT" | awk '{print $NF}' | sort -u); do
+for r in $(grep -oE "(finish (success|failure) |refuse )[A-Za-z0-9-]+" "$SCRIPT" | awk '{print $NF}' | sort -u); do
     check "reason $r is a plain word" yes "$([[ "$r" =~ ^[a-z][a-z-]{0,40}$ ]] && echo yes || echo no)"
 done
 

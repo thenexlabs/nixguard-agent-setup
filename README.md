@@ -200,7 +200,7 @@ turns a security feature off and never touches user files.
 | `win-audit-policy` | `auditpol` by subcategory GUID: sign-ins, account and group changes, policy changes, system integrity; and `SCENoApplyLegacyAuditPolicy` 1. Only adds success or failure auditing; never removes any. Not process creation, file shares or object access | 26139, 26141, 26142, 26145-26150, 26155-26157, 26163-26165, 26013, SOC 2 3005 |
 | `win-defender-scanning` | Defender policy: block potentially unwanted apps, scan removable drives and e-mail, compute file hashes. Refused with `other-antivirus` when Defender is passive, `defender-unavailable` when it is not running | 26393, 26400-26402 |
 | `win-autoplay-off` | No AutoPlay and no AutoRun on any drive | 26301-26303 |
-| `win-smb-legacy-off` | SMB1 server off; SMB1 client driver off the way Microsoft documents it (the Workstation service stops depending on `MRxSmb10` first; takes effect at restart); no insecure guest logons. Refused with `smb1-in-use` while an SMB1 connection is open | 26172, 26173, 26195 |
+| `win-smb-legacy-off` | SMB1 server off; SMB1 client driver off the way Microsoft documents it (the Workstation service stops depending on `MRxSmb10` first; takes effect at restart); no insecure guest logons. Refused with `legacy-smb-in-use` while an SMB1 connection is open | 26172, 26173, 26195 |
 | `mac-firewall` | Application firewall on, stealth mode on (`socketfilterfw`). Signed apps keep receiving connections; never "block all" | 34007, 34008 |
 | `mac-gatekeeper` | `spctl --master-enable`. Undo on macOS 15 needs a person to confirm in System Settings: it reports `needs-person` and keeps its saved state | 34024 |
 | `mac-auto-updates` | `/Library/Preferences`: check, download and install updates, security responses, App Store app updates. Only keys that fail | 34001-34005 |
@@ -211,7 +211,7 @@ turns a security feature off and never touches user files.
 Refusal reasons, all leaving the endpoint unchanged: `managed-by-policy` (Windows: on a domain member, a group policy
 value is already set to something else, so a local change would not last), `managed-by-profile` (macOS: a
 configuration profile owns the setting), `domain-controller`, `other-antivirus`, `defender-unavailable`,
-`smb1-in-use`, `state-unknown` (the current setting could not be read, for example `net accounts` on a non-English
+`legacy-smb-in-use`, `state-unknown` (the current setting could not be read, for example `net accounts` on a non-English
 Windows), `needs-person`, `encrypting`, `not-installed`, `unsupported-os`. `change-failed`: Windows or macOS refused a
 write half way, and what that run changed was put back. `timed-out`: the Windows script did not finish in 150 s.
 

@@ -197,7 +197,7 @@ Refused 'lockout unreadable' win-account-lockout state-unknown { $script:Lockout
 Refused 'audit unreadable' win-audit-policy state-unknown { $script:FakeAudit = $null }
 Refused 'other antivirus' win-defender-scanning other-antivirus { $script:Defender = 'passive' }
 Refused 'no defender' win-defender-scanning defender-unavailable { $script:Defender = 'unavailable' }
-Refused 'smb1 in use' win-smb-legacy-off smb1-in-use { $script:Smb1InUse = $true }
+Refused 'smb1 in use' win-smb-legacy-off legacy-smb-in-use { $script:Smb1InUse = $true }
 Refused 'group policy screen lock' win-screen-lock managed-by-policy {
     $script:Computer = @{ PartOfDomain = $true; DomainController = $false }
     Set-FakeReg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'InactivityTimeoutSecs' 'DWord' 3600 }
@@ -248,7 +248,7 @@ Check 'bad run id dropped' '' (Result run)
 Check 'bad run id still runs' applied (Result reason)
 
 # Every reason the script can write is a plain word the app knows how to read.
-$reasons = [regex]::Matches((Get-Content (Join-Path $root 'windows/active-response/nixguard-harden.ps1') -Raw), "(?:Write-NgResult '(?:success|failure)' '|return ')([a-z][a-z-]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+$reasons = [regex]::Matches((Get-Content (Join-Path $root 'windows/active-response/nixguard-harden.ps1') -Raw), "(?:Write-NgResult '(?:success|failure)' '|return ')([A-Za-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 foreach ($r in $reasons) { Check "reason $r is a plain word" True ($r -cmatch '^[a-z][a-z-]{0,40}$') }
 
 Remove-Item $work -Recurse -Force
