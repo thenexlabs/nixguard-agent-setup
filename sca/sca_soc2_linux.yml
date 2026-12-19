@@ -16,12 +16,16 @@ checks:
   - id: 2001
     title: "SSH Protocol 2 is enforced"
     description: "SSH Protocol 1 is obsolete and has known security vulnerabilities. Only Protocol 2 should be used."
-    remediation: "In /etc/ssh/sshd_config, ensure the 'Protocol' line is set to '2'."
+    remediation: "Run OpenSSH 7.4 or later, which speaks only protocol 2. On an older OpenSSH, set 'Protocol 2' in /etc/ssh/sshd_config and restart sshd."
     compliance:
       - tsc: ["CC6.1"]
     rules:
-      # CORRECTED: The check for file existence is now part of the rule itself.
-      - 'f:/etc/ssh/sshd_config -> r:^Protocol\s+2'
+      # What sshd runs with, not a line in sshd_config: OpenSSH 7.4 removed protocol 1 and the Protocol option, so the old
+      # rule ("Protocol 2" in sshd_config) failed on every current host. "sshd -T" prints no protocol line there; older
+      # versions print "protocol 2", "1" or "2,1". The first rule makes sure sshd -T printed its configuration (an error
+      # prints no "port" line, so it fails). With no sshd at all the check is "not applicable".
+      - 'c:sshd -T -> r:^port\s+\d+'
+      - 'not c:sshd -T -> r:^protocol\s+1|^protocol\s+2,1'
     condition: "all"
 
   - id: 2002
