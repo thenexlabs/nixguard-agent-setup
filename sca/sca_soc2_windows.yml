@@ -1,6 +1,7 @@
 #
 # NixGuard SOC 2 Readiness Assessment Policy for Windows
 #
+# Version: 1.2 (2026-12-19: 3002 and 3006 run one PowerShell command each; their old second "c:" was read as a pattern)
 # Version: 1.1 (2026-12-15: checks 3003-3005 read the real settings: net accounts, auditpol)
 #
 
@@ -30,8 +31,11 @@ checks:
     compliance:
       - tsc: ["CC6.1"]
     rules:
-      # CORRECTED: The check for command existence is now part of the rule itself.
-      - 'c:powershell.exe -> n:0 && c:powershell -c "Get-NetFirewallProfile -Name Domain,Private,Public | Where-Object { $_.Enabled -eq ''False'' }" -> r:^$'
+      # One command. The old rule ran a bare "powershell.exe" and read the rest ("n:0 && c:powershell ...") as patterns,
+      # because after "->" Wazuh joins patterns with "&&": it never ran Get-NetFirewallProfile, and its "r:^$" could not
+      # match anyway (SCA gives an empty output "not found"). This prints a word only when all three profiles are on in
+      # the active store, which includes Group Policy (the default store holds only local settings). An error prints no word.
+      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$p = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop); if ($p.Count -ge 3 -and -not ($p | Where-Object { [string]$_.Enabled -ne ''True'' })) { ''firewall-on-all-profiles'' }" -> r:^firewall-on-all-profiles$'
     condition: "all"
 
   - id: 3003
@@ -72,10 +76,13 @@ checks:
   - id: 3006
     title: "Telnet Client feature is not installed"
     description: "The insecure Telnet Client should not be installed on production servers."
-    remediation: "Use 'Remove-WindowsFeature Telnet-Client' in PowerShell."
+    remediation: "Remove the Telnet Client: 'Disable-WindowsOptionalFeature -Online -FeatureName TelnetClient' in PowerShell (on Windows Server also 'Uninstall-WindowsFeature Telnet-Client')."
     compliance:
       - tsc: ["CC7.2"]
     rules:
-      # CORRECTED: The check for command existence is now part of the rule itself.
-      - 'c:powershell.exe -> n:0 && c:powershell -c "(Get-WindowsFeature -Name Telnet-Client).InstallState" -> r:^Removed$'
+      # One command, for Windows Server and client. The old rule was chained like 3002's and never ran its PowerShell,
+      # and it wanted InstallState "Removed", which a server without Telnet reports as "Available". It also used
+      # Get-WindowsFeature, which client Windows has not got. WMI's Win32_OptionalFeature lists both editions' features
+      # (InstallState 1 = enabled) and also answers the 32-bit PowerShell that the Wazuh agent starts. An error prints no word.
+      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$on = @(Get-CimInstance -ClassName Win32_OptionalFeature -Filter InstallState=1 -ErrorAction Stop | Where-Object { $_.Name -eq ''TelnetClient'' }); if ($on.Count -eq 0) { ''telnet-client-absent'' }" -> r:^telnet-client-absent$'
     condition: "all"
