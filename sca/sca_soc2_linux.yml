@@ -93,12 +93,14 @@ checks:
   - id: 2008
     title: "Automatic security updates are enabled"
     description: "Unattended security updates close known vulnerabilities without waiting for someone to patch by hand."
-    remediation: "Install unattended-upgrades and set APT::Periodic::Update-Package-Lists and APT::Periodic::Unattended-Upgrade to \"1\" (NixGuard hardening fix auto-updates)."
+    remediation: "Turn on the OS's own unattended updater: unattended-upgrades with APT::Periodic::Update-Package-Lists and APT::Periodic::Unattended-Upgrade \"1\" (Debian, Ubuntu), dnf-automatic with apply_updates = yes (RHEL, Rocky, Alma, Fedora, Amazon Linux 2023), yum-cron with apply_updates = yes (Amazon Linux 2), or a daily zypper patch or transactional-update timer (SUSE) (NixGuard hardening fix auto-updates)."
     compliance:
       - tsc: ["CC7.1", "CC8.1"]
     rules:
-      - 'c:dpkg -s unattended-upgrades -> r:^Status: install ok installed'
-      - 'c:apt-config dump -> r:^APT::Periodic::Update-Package-Lists\s+"1";'
-      - 'c:apt-config dump -> r:^APT::Periodic::Unattended-Upgrade\s+"1";'
-      - 'not c:apt-config dump -> r:^APT::Periodic::Enable\s+"0";'
-    condition: "all"
+      # One rule per package manager, condition "any". Wazuh runs a command without a shell, so each test runs in
+      # sh -c and prints its word only when every part of it holds (checked on a Wazuh 4.14.1 SCA scan, 2026-12-19).
+      - 'c:sh -c "dpkg -s unattended-upgrades 2>/dev/null | grep -q ''^Status: install ok installed'' && apt-config dump | grep -q ''^APT::Periodic::Update-Package-Lists \"1\";'' && apt-config dump | grep -q ''^APT::Periodic::Unattended-Upgrade \"1\";'' && ! apt-config dump | grep -q ''^APT::Periodic::Enable \"0\";'' && echo apt-auto-updates-on" -> r:^apt-auto-updates-on$'
+      - 'c:sh -c "{ systemctl is-enabled dnf-automatic-install.timer 2>/dev/null | grep -qx enabled; } || { systemctl is-enabled dnf-automatic.timer 2>/dev/null | grep -qx enabled && grep -qiE ''^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1|on)[[:space:]]*$'' /etc/dnf/automatic.conf; } && echo dnf-auto-updates-on" -> r:^dnf-auto-updates-on$'
+      - 'c:sh -c "systemctl is-enabled yum-cron 2>/dev/null | grep -qx enabled && grep -qiE ''^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1|on)[[:space:]]*$'' /etc/yum/yum-cron.conf && echo yum-cron-on" -> r:^yum-cron-on$'
+      - 'c:sh -c "for t in transactional-update.timer os-update.timer nixguard-security-patch.timer; do systemctl is-enabled $t 2>/dev/null | grep -qx enabled && echo suse-auto-updates-on && break; done" -> r:^suse-auto-updates-on$'
+    condition: "any"
