@@ -207,20 +207,25 @@ fs.suid_dumpable = 0"
 }
 
 # CIS: dccp, tipc, rds and sctp kernel modules not available. Refused while one is loaded: something uses it.
+# The CIS policies read the install command back from "modprobe -n -v <module>", and they disagree on it (Wazuh 4.14.1
+# ruleset): Ubuntu 24.04 wants "install /bin/false" (35604-35607); RHEL 8 (5092, 5093), Rocky 8, Alma 9, CentOS Stream
+# 9, Amazon Linux 2 (20575, 20576) and SLES 15 (21073, 21074) want "install /bin/true"; Rocky 9 takes either.
 NET_MODULES="dccp tipc rds sctp"
+module_install_cmd() { if [ "$OS_FAMILY" = debian ]; then echo /bin/false; else echo /bin/true; fi; }
 fix_kernel_modules() {
-    local m content=""
+    local m content="" cmd
+    cmd=$(module_install_cmd)
     case "$1" in
         apply)
             for m in $NET_MODULES; do
                 if command -v lsmod >/dev/null 2>&1 && lsmod | grep -qE "^$m\s"; then MODULE_IN_USE="$m"; return 2; fi
             done
             for m in $NET_MODULES; do content="$content
-install $m /bin/false
+install $m $cmd
 blacklist $m"; done
             own_file kernel-modules "/etc/modprobe.d/$PREFIX-net-modules.conf" 644 "# NixGuard endpoint hardening (kernel-modules).$content" ;;
         undo) restore_files kernel-modules ;;
-        check) for m in $NET_MODULES; do grep -qE "^install $m /bin/false" "$R/etc/modprobe.d/$PREFIX-net-modules.conf" 2>/dev/null || return 1; done ;;
+        check) for m in $NET_MODULES; do grep -qxF "install $m $cmd" "$R/etc/modprobe.d/$PREFIX-net-modules.conf" 2>/dev/null || return 1; done ;;
     esac
 }
 
@@ -371,18 +376,26 @@ fix_rsyslog_file_mode() {
 # CIS: sudo keeps its own log file. The line goes in /etc/sudoers itself: the CIS policy's rule for /etc/sudoers.d gives
 # the file name as "\.*" without "r:", so SCA looks for a file literally named that and only /etc/sudoers can pass
 # (lab, 2026-11-13). /etc/sudoers is saved first; if the result does not pass visudo -c it is put back unchanged.
-SUDO_LINE='Defaults logfile=/var/log/sudo.log'
+# The path is quoted: the RHEL 8 and 9 and Rocky 9 policies only pass 'Defaults logfile="' (Wazuh 4.14.1); the others
+# take either form. An unquoted line that an earlier nixguard-harden wrote is quoted in place.
+SUDO_LINE='Defaults logfile="/var/log/sudo.log"'
+OLD_SUDO_LINE='Defaults logfile=/var/log/sudo.log'
 fix_sudo_logfile() {
     command -v visudo >/dev/null 2>&1 || return 3
     [ -e "$R/etc/sudoers" ] || return 3
     case "$1" in
         apply)
-            grep -qx "$SUDO_LINE" "$R/etc/sudoers" && return 0
+            grep -qxF "$SUDO_LINE" "$R/etc/sudoers" && return 0
             save_file sudo-logfile /etc/sudoers
-            printf '\n# NixGuard endpoint hardening (sudo-logfile). Undo it from the NixGuard app.\n%s\n' "$SUDO_LINE" >> "$R/etc/sudoers"
+            if grep -qxF "$OLD_SUDO_LINE" "$R/etc/sudoers"; then
+                awk -v old="$OLD_SUDO_LINE" -v new="$SUDO_LINE" '$0 == old { $0 = new } { print }' "$R/etc/sudoers" > "$R/etc/sudoers.nixguard.tmp" \
+                    && cat "$R/etc/sudoers.nixguard.tmp" > "$R/etc/sudoers"; rm -f "$R/etc/sudoers.nixguard.tmp"
+            else
+                printf '\n# NixGuard endpoint hardening (sudo-logfile). Undo it from the NixGuard app.\n%s\n' "$SUDO_LINE" >> "$R/etc/sudoers"
+            fi
             if ! visudo -c -q >/dev/null 2>&1; then restore_files sudo-logfile; forget sudo-logfile; return 4; fi ;;
         undo) restore_files sudo-logfile ;;
-        check) grep -qx "$SUDO_LINE" "$R/etc/sudoers" ;;
+        check) grep -qxF "$SUDO_LINE" "$R/etc/sudoers" ;;
     esac
 }
 

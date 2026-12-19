@@ -339,7 +339,11 @@ expect "banner" "Authorized users only. All activity may be monitored and report
 expect "apport file" "enabled=0" "$(grep '^enabled' "$FAKE_ROOT/etc/default/apport")"
 expect "apport service" "disabled" "$(cat "$FAKE_STATE/unit.apport")"
 expect "sudoers mode kept" "440" "$(stat -c %a "$FAKE_ROOT/etc/sudoers")"
-expect "sudo log line in /etc/sudoers" "1" "$(grep -cx "Defaults logfile=/var/log/sudo.log" "$FAKE_ROOT/etc/sudoers")"
+# Quoted: RHEL 8/9 and Rocky 9 CIS read only 'Defaults logfile="' as set (Wazuh 4.14.1).
+expect "sudo log line in /etc/sudoers" "1" "$(grep -cxF 'Defaults logfile="/var/log/sudo.log"' "$FAKE_ROOT/etc/sudoers")"
+# Ubuntu 24.04 CIS (35604-35607) reads "install /bin/false" back from modprobe -n -v.
+expect "kernel modules: /bin/false on Ubuntu" "install dccp /bin/false|install tipc /bin/false|install rds /bin/false|install sctp /bin/false" \
+    "$(grep '^install' "$FAKE_ROOT/etc/modprobe.d/60-nixguard-net-modules.conf" | paste -sd'|')"
 expect "faillock watched even before it exists" "1" "$(grep -c -- "-w /var/run/faillock -p wa -k logins" "$FAKE_ROOT/etc/audit/rules.d/60-nixguard.rules")"
 expect "audit keys loaded" "12" "$(grep -oE -- '-k [A-Za-z_-]+' "$FAKE_STATE/audit.loaded" | sort -u | grep -vc existing)"
 expect "audit never immutable" "0" "$(grep -c -- '^-e' "$FAKE_STATE/audit.loaded")"
@@ -370,6 +374,27 @@ expect "audit rules unloaded" "0" "$(grep -vc -- '-k existing' "$FAKE_STATE/audi
 expect "undo result line" "unharden delete" "$(result_line | jq -r '.nixguard.action + " " + .command')"
 expect "state forgotten" "0" "$(find "$FAKE_ROOT/var/ossec/nixguard-harden" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
 expect "undo when nothing applied" "success not-applied" "$(run undo core-dumps)"
+
+# 3b. sudo-logfile from an earlier nixguard-harden, which wrote the path unquoted: re-apply quotes that line in place,
+# and undo still gives back the sudoers from before the first apply.
+reset_root; before=$(tree_of "$FAKE_ROOT")
+run apply sudo-logfile >/dev/null
+sed -i 's|^Defaults logfile="/var/log/sudo.log"$|Defaults logfile=/var/log/sudo.log|' "$FAKE_ROOT/etc/sudoers"
+expect "old unquoted line: re-apply" "success applied" "$(run apply sudo-logfile)"
+expect "old unquoted line quoted in place" "0|1|1" "$(grep -cxF 'Defaults logfile=/var/log/sudo.log' "$FAKE_ROOT/etc/sudoers")|$(grep -cxF 'Defaults logfile="/var/log/sudo.log"' "$FAKE_ROOT/etc/sudoers")|$(grep -c 'NixGuard endpoint hardening (sudo-logfile)' "$FAKE_ROOT/etc/sudoers")"
+expect "old unquoted line: sudoers mode kept" "440" "$(stat -c %a "$FAKE_ROOT/etc/sudoers")"
+expect "old unquoted line: undo" "success restored|same" "$(run undo sudo-logfile)|$([ "$(tree_of "$FAKE_ROOT")" = "$before" ] && echo same || echo different)"
+# The admin's own unquoted line: quoted (same setting), and undo gives their line back byte for byte.
+printf 'Defaults logfile=/var/log/sudo.log\n' >> "$FAKE_ROOT/etc/sudoers"; before=$(tree_of "$FAKE_ROOT")
+expect "admin's unquoted line" "success applied|1|0" "$(run apply sudo-logfile)|$(grep -cxF 'Defaults logfile="/var/log/sudo.log"' "$FAKE_ROOT/etc/sudoers")|$(grep -c NixGuard "$FAKE_ROOT/etc/sudoers")"
+expect "admin's unquoted line: undo" "success restored|same" "$(run undo sudo-logfile)|$([ "$(tree_of "$FAKE_ROOT")" = "$before" ] && echo same || echo different)"
+# kernel-modules from an earlier nixguard-harden on a RHEL-family host (/bin/false): no longer counts, re-apply rewrites
+# it to /bin/true, undo removes NixGuard's file again.
+reset_root rocky9; before=$(tree_of "$FAKE_ROOT")
+run apply kernel-modules >/dev/null
+sed -i 's|/bin/true$|/bin/false|' "$FAKE_ROOT/etc/modprobe.d/60-nixguard-net-modules.conf"
+expect "rocky: old /bin/false modules: re-apply" "success applied|4" "$(run apply kernel-modules)|$(grep -c '^install [a-z]* /bin/true$' "$FAKE_ROOT/etc/modprobe.d/60-nixguard-net-modules.conf")"
+expect "rocky: modules undo" "success restored|same" "$(run undo kernel-modules)|$([ "$(tree_of "$FAKE_ROOT")" = "$before" ] && echo same || echo different)"
 
 # 4. Refusals: nothing is changed.
 reset_root; before=$(tree_of "$FAKE_ROOT")
@@ -518,6 +543,8 @@ for fam in $FAMILIES; do
     reset_root "$fam"; before=$(tree_of "$FAKE_ROOT")
     [ "$fam" = al2 ] && NO_FWD=1
     for fix in $FIXES; do expect "$fam: apply $fix" "$(expected "$fam" "$fix")" "$(run apply "$fix")"; done
+    # RHEL 8, Rocky 8, Alma 9, CentOS Stream 9, Amazon Linux 2 and SLES 15 CIS read "install /bin/true" back.
+    expect "$fam: kernel modules install /bin/true" "4" "$(grep -c '^install [a-z]* /bin/true$' "$FAKE_ROOT/etc/modprobe.d/60-nixguard-net-modules.conf")"
     for fix in $FIXES; do
         want="success restored"; case "$(expected "$fam" "$fix")" in failure*) want="success not-applied" ;; esac
         expect "$fam: undo $fix" "$want" "$(run undo "$fix")"
