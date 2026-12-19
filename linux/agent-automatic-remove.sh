@@ -45,5 +45,10 @@ uninstall_wazuh_agent() {
 }
 
 detect_distro_arch
+# Endpoint telemetry: remove NixGuard's audit watches and their daily refresh (run from a clone of this repository).
+if [ -f "$(dirname "$0")/nixguard-telemetry.sh" ]; then
+    sudo bash "$(dirname "$0")/nixguard-telemetry.sh" remove || true
+fi
+sudo rm -f /var/ossec/bin/nixguard-telemetry.sh
 uninstall_wazuh_agent
 

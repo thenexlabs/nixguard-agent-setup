@@ -273,6 +273,18 @@ install_wazuh_agent() {
         sudo chown root:wazuh "$arDir/nixguard-drill.sh"
     fi
 
+    # Endpoint telemetry: Linux audit watches on browser password and cookie stores, SSH private keys and AI agent MCP
+    # configs (which program opened them; never their contents), refreshed daily. See linux/nixguard-telemetry.sh.
+    local telemetryTmp
+    telemetryTmp=$(mktemp)
+    if wget -q -O "$telemetryTmp" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/nixguard-telemetry.sh" && bash -n "$telemetryTmp"; then
+        sudo install -m 750 -o root -g root "$telemetryTmp" /var/ossec/bin/nixguard-telemetry.sh
+        sudo /var/ossec/bin/nixguard-telemetry.sh apply || echo "WARNING: endpoint telemetry was not applied." >&2
+    else
+        echo "WARNING: could not download the endpoint telemetry script." >&2
+    fi
+    rm -f "$telemetryTmp"
+
     # STEP 4: SERVICE RESTART & HEALTH CHECK
     sudo systemctl daemon-reload
     sudo systemctl enable wazuh-agent

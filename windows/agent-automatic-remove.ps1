@@ -71,5 +71,11 @@ function Uninstall-WazuhAgent {
     }
 }
 
+# Endpoint telemetry: take away NixGuard's read audit entries, the audit policy it turned on and its refresh task.
+$telemetryScript = Join-Path $PSScriptRoot 'nixguard-telemetry.ps1'
+if (Test-Path $telemetryScript) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $telemetryScript -Action remove
+}
+
 # --- Run the function ---
 Uninstall-WazuhAgent
