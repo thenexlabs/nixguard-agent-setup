@@ -21,7 +21,7 @@ checks:
       - tsc: ["CC6.1"]
     rules:
       # CORRECTED: The check for file existence is now part of the rule itself.
-      - "f:/etc/ssh/sshd_config -> r:^Protocol\s+2"
+      - 'f:/etc/ssh/sshd_config -> r:^Protocol\s+2'
     condition: "all"
 
   - id: 2002
@@ -32,7 +32,7 @@ checks:
       - tsc: ["CC6.1", "CC6.2"]
     rules:
       # CORRECTED: The check for file existence is now part of the rule itself.
-      - "f:/etc/ssh/sshd_config -> r:^PermitRootLogin\s+no"
+      - 'f:/etc/ssh/sshd_config -> r:^PermitRootLogin\s+no'
     condition: "all"
 
   - id: 2003
@@ -42,8 +42,9 @@ checks:
     compliance:
       - tsc: ["CC6.1"]
     rules:
-      # This rule uses '&&' to check for either ufw (Debian/Ubuntu) or firewalld (RHEL/CentOS).
-      - "c:ufw status -> r:^Status:\s+active && c:firewall-cmd --state -> r:^running"
+      # Either ufw (Debian/Ubuntu) or firewalld (RHEL/CentOS) is active: one rule each, condition "any".
+      - 'c:ufw status -> r:^Status:\s+active'
+      - 'c:firewall-cmd --state -> r:^running'
     condition: "any"
 
   - id: 2004
@@ -54,7 +55,7 @@ checks:
       - tsc: ["CC6.2"]
     rules:
       # CORRECTED: The check for file existence is now part of the rule itself.
-      - "f:/etc/login.defs -> n:^PASS_MIN_LEN\s+(\d+) compare >= 8"
+      - 'f:/etc/login.defs -> n:^PASS_MIN_LEN\s+(\d+) compare >= 8'
     condition: "all"
 
   - id: 2005
@@ -88,3 +89,16 @@ checks:
     rules:
       - "a:syscheck.disabled -> n:0"
     condition: "any"
+
+  - id: 2008
+    title: "Automatic security updates are enabled"
+    description: "Unattended security updates close known vulnerabilities without waiting for someone to patch by hand."
+    remediation: "Install unattended-upgrades and set APT::Periodic::Update-Package-Lists and APT::Periodic::Unattended-Upgrade to \"1\" (NixGuard hardening fix auto-updates)."
+    compliance:
+      - tsc: ["CC7.1", "CC8.1"]
+    rules:
+      - 'c:dpkg -s unattended-upgrades -> r:^Status: install ok installed'
+      - 'c:apt-config dump -> r:^APT::Periodic::Update-Package-Lists\s+"1";'
+      - 'c:apt-config dump -> r:^APT::Periodic::Unattended-Upgrade\s+"1";'
+      - 'not c:apt-config dump -> r:^APT::Periodic::Enable\s+"0";'
+    condition: "all"
