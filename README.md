@@ -158,6 +158,10 @@ Assessment (SCA) reports as failed. The NixGuard app runs it as `!nixguard-harde
 
 | `ssh-pq-kex` | `/etc/ssh/sshd_config.d/00-nixguard-pq-kex.conf`: hybrid post-quantum key exchange first (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`, whichever this OpenSSH has), then the server's other key exchanges in their old order, without SHA-1 ones. Checked with `sshd -t` before reload. Refused with `pq-unsupported` on OpenSSH older than 9.0 | PQC 7004, 7005 |
 | `tls-pq-groups` | Only where `/etc/ssl/openssl.cnf` pins a `Groups`/`Curves` list without `X25519MLKEM768`: puts it first in that list (OpenSSL 3.5+ already prefers it by default). Read back with a real TLS 1.3 handshake on 127.0.0.1 offering only `X25519MLKEM768`; put back if it fails. TLS services use it after their next restart. Refused with `pq-unsupported` on OpenSSL older than 3.5 | PQC 7002 |
+| `host-firewall` | Turns ufw on without cutting anything off: every port listening on a non-loopback address at that moment (`ss -lntu`) gets an allow rule first (comment `nixguard`), plus CIS's loopback rules (allow in and out on `lo`, deny `127.0.0.0/8` and `::1` from elsewhere). When ufw is already on, its rules are the owner's: only the loopback rules are added and no port is opened. Default policies in `/etc/default/ufw` are not changed. Refused with `other-firewall` while firewalld, nftables or netfilter-persistent is active, with `ports-unknown` if the listening ports cannot be read, and with `not-installed` without ufw. If ufw refuses any step, everything is put back. A service started later needs its own allow rule | 35622, 35623; SOC 2 2003 |
+| `auto-updates` | `/etc/apt/apt.conf.d/60-nixguard-auto-upgrades`: `APT::Periodic::Update-Package-Lists` and `Unattended-Upgrade` "1"; enables `apt-daily.timer` and `apt-daily-upgrade.timer` if they are disabled. What gets installed stays the OS's choice (`50unattended-upgrades`: security updates by default) and it never reboots unless that file already says so. Never installs a package (`not-installed` without unattended-upgrades). Refused with `set-elsewhere` when a masked apt timer, `APT::Periodic::Enable "0"` or a later apt.conf.d file keeps it off | SOC 2 2008 |
+| `shell-timeout` | `/etc/profile.d/60-nixguard-tmout.sh`: `TMOUT=900`, read-only, exported. Interactive shells idle at the prompt for 15 minutes close; running programs are not affected. Refused with `set-elsewhere` when another file already makes `TMOUT` read-only | 35705 |
+| `sshd-banner` | `/etc/ssh/sshd_config.d/00-nixguard-banner.conf`: `Banner /etc/issue.net`. Checked with `sshd -t` before reload. Refused with `needs-login-banners` until `/etc/issue.net` holds no OS details (the `login-banners` fix), so SSH never shows the OS version before login | 35644 |
 
 The two `pq` fixes only turn on hybrid key exchange (classical X25519 combined with ML-KEM, FIPS 203, or sntrup761) that
 the OS's own OpenSSH and OpenSSL already ship. They never add cryptography of their own.
@@ -172,14 +176,23 @@ TLS 1.0/1.1 in the system policy (7006), and RSA host keys of at least 3072 bits
 policy out of the security score. NIST IR 8547 deprecates RSA and elliptic-curve algorithms after 2030 and disallows
 them after 2035.
 
+Before it changes anything, `apply` checks whether the setting is already in place. If it is (and NixGuard did not put it
+there), the result is `success` with reason `already-compliant`, nothing is changed, and undo has nothing to do
+(`not-applied`).
+
 Each fix saves what it changes the first time it runs (`/var/ossec/nixguard-harden/<fix id>/`), so undo puts back
 exactly what was there. It reads its change back and writes one result line like the IP block does (action `harden` or
 `unharden`, target the fix id), which manager rules 100914-100917 store. The SCA score changes at the agent's next SCA
-scan; restarting the agent scans right away. On the lab endpoint (Ubuntu 24.04, 2026-11-13) these fixes cover 41 of its
-134 failed checks.
+scan; restarting the agent scans right away. On the lab endpoint (Ubuntu 24.04, 2026-11-13) the first twelve fixes cover
+41 of its 134 failed checks; `host-firewall`, `shell-timeout` and `sshd-banner` match 4 more of them by title (not yet
+run on the lab endpoint).
 
 Checks: `bash tests/linux-harden.test.sh` (a fake root and fake system commands; applying every fix and undoing every
-fix must leave the fake root byte for byte as it was).
+fix must leave the fake root byte for byte as it was). `host-firewall`, `auto-updates`, `shell-timeout` and `sshd-banner`
+were also run against the real ufw, iptables, ss, apt-config and sshd in an Ubuntu 24.04 container (2026-12-19; only
+systemctl was a stub, as the container has no systemd): with the firewall on, the SSH server and a web app that were
+listening still answered and a server started afterwards was blocked; undo left `/etc/ufw` byte for byte as before and
+ufw off.
 
 ### Self-healing security patches (Linux: Debian and Ubuntu)
 

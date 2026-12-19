@@ -396,6 +396,179 @@ fix_tls_pq_groups() {
     esac
 }
 
+# --- Self-fixing basics (SOC 2 and CIS): host firewall, automatic security updates, idle shell timeout, SSH banner ----
+
+# CIS "ufw service is enabled", "ufw loopback traffic is configured"; SOC 2 "A host-based firewall is enabled and active".
+# Turns ufw on without cutting anything off: before it is enabled, every port that is listening on a non-loopback address
+# right now (ss -lntu) gets an allow rule, so every service that answers today still answers. Refused when another
+# firewall manager (firewalld, nftables, netfilter-persistent) is in charge, or when the listening ports cannot be read.
+# When ufw is already on, only the loopback rules are added. The default policies in /etc/default/ufw are left as they are. Undo puts ufw's rule files back and turns ufw off again
+# if it was off.
+UFW_FILES="/etc/ufw/user.rules /etc/ufw/user6.rules /etc/ufw/ufw.conf"
+# IPv6 rules only where ufw is set to manage IPv6 and the kernel has it (a host or container without IPv6 has no
+# /proc/net/if_inet6, and ufw refuses IPv6 rules there).
+ufw_ipv6() { grep -qiE '^IPV6=yes' "$R/etc/default/ufw" 2>/dev/null && [ -e "$R/proc/net/if_inet6" ]; }
+listening_ports() { # prints "<port>/<tcp|udp>" for every port listening on a non-loopback address; fails if ss fails
+    local out; out=$(ss -H -lntu 2>/dev/null) || return 1
+    echo "$out" | awk '{ proto=$1; addr=$5; n=split(addr, a, ":"); port=a[n]; host=substr(addr, 1, length(addr)-length(port)-1)
+        if (proto != "tcp" && proto != "udp") next
+        if (host ~ /^127\./ || host == "[::1]" || host ~ /%lo$/ || host ~ /%lo\]$/) next
+        if (port ~ /^[0-9]+$/ && port > 0 && port < 65536) print port "/" proto }' | sort -u
+}
+firewall_in_effect() {
+    local v; v=$(ufw status verbose 2>/dev/null) || return 1
+    echo "$v" | grep -qE '^Status:[[:space:]]+active' || return 1
+    systemctl is-enabled ufw.service 2>/dev/null | grep -qx enabled || return 1
+    echo "$v" | grep -qE 'Anywhere on lo[[:space:]]+ALLOW IN[[:space:]]+Anywhere' || return 1
+    echo "$v" | grep -qE 'Anywhere[[:space:]]+DENY IN[[:space:]]+127\.0\.0\.0/8' || return 1
+    echo "$v" | grep -qE 'Anywhere[[:space:]]+ALLOW OUT[[:space:]]+Anywhere on lo' || return 1
+    if ufw_ipv6; then
+        echo "$v" | grep -qE 'Anywhere \(v6\) on lo[[:space:]]+ALLOW IN[[:space:]]+Anywhere \(v6\)' || return 1
+        echo "$v" | grep -qE 'Anywhere \(v6\)[[:space:]]+DENY IN[[:space:]]+::1' || return 1
+    fi
+    # Every port that was listening when NixGuard turned ufw on is still allowed.
+    [ -e "$STATE_DIR/host-firewall/ports" ] || return 0
+    local p; while read -r p; do
+        [ -n "$p" ] || continue
+        echo "$v" | grep -qE "^${p}[[:space:]]+ALLOW IN" || return 1
+    done < "$STATE_DIR/host-firewall/ports"
+    return 0
+}
+firewall_take_back() { fix_host_firewall undo; forget host-firewall; }
+fix_host_firewall() {
+    local dir="$STATE_DIR/host-firewall" f p
+    case "$1" in
+        apply)
+            command -v ufw >/dev/null 2>&1 || return 3
+            for f in firewalld nftables netfilter-persistent; do
+                systemctl is-active "$f" 2>/dev/null | grep -qx active && return 7
+            done
+            mkdir -p "$dir"
+            [ -e "$dir/was-active" ] || { ufw status 2>/dev/null | grep -qE '^Status:[[:space:]]+active' && echo yes || echo no; } > "$dir/was-active"
+            # Ports are opened only when ufw is off now. When it is already on, its rules are the owner's choice: a
+            # service it blocks stays blocked, and only the loopback rules are added.
+            if [ ! -e "$dir/ports" ]; then
+                if grep -qx no "$dir/was-active"; then
+                    { command -v ss >/dev/null 2>&1 && listening_ports > "$dir/ports.new"; } || { forget host-firewall; return 8; }
+                else
+                    : > "$dir/ports.new"
+                fi
+                mv "$dir/ports.new" "$dir/ports"
+            fi
+            [ -e "$dir/service" ] || { systemctl is-enabled ufw.service 2>/dev/null || true; } > "$dir/service"
+            for f in $UFW_FILES; do save_file host-firewall "$f"; done
+            # Any step ufw refuses: put everything back as it was, and report it.
+            if ! { ufw allow in on lo && ufw allow out on lo && ufw deny in from 127.0.0.0/8; } >/dev/null 2>&1; then
+                firewall_take_back; return 4
+            fi
+            if ufw_ipv6; then ufw deny in from ::1 >/dev/null 2>&1 || { firewall_take_back; return 4; }; fi
+            while read -r p; do
+                [ -n "$p" ] || continue
+                ufw allow "$p" comment nixguard >/dev/null 2>&1 || { firewall_take_back; return 4; }
+            done < "$dir/ports"
+            ufw --force enable >/dev/null 2>&1 || { firewall_take_back; return 4; }
+            service_cmd enable ufw.service; true ;;
+        undo)
+            grep -qx no "$dir/was-active" 2>/dev/null && ufw --force disable >/dev/null 2>&1
+            restore_files host-firewall
+            grep -qx yes "$dir/was-active" 2>/dev/null && ufw reload >/dev/null 2>&1
+            grep -qx disabled "$dir/service" 2>/dev/null && service_cmd disable ufw.service; true ;;
+        check) firewall_in_effect ;;
+    esac
+}
+
+# SOC 2 "Automatic security updates are enabled" (sca/sca_soc2_linux.yml 2008). Turns on the OS's own unattended-upgrades
+# in a file of its own; which updates it installs stays the OS's choice (security updates only, by default on Debian and
+# Ubuntu), and it never reboots unless unattended-upgrades is already set to. Never installs a package: refused when
+# unattended-upgrades is not installed. If another apt setting (a later apt.conf.d file, or APT::Periodic::Enable "0")
+# or a masked apt timer keeps it off, nothing is left changed and the reason is "set-elsewhere".
+AUTO_UPGRADES_FILE="/etc/apt/apt.conf.d/60-nixguard-auto-upgrades"
+APT_TIMERS="apt-daily.timer apt-daily-upgrade.timer"
+apt_periodic_on() { # <key>: apt-config's value for APT::Periodic::<key> is "1" (or a period such as "always")
+    local v; v=$(apt-config shell V "APT::Periodic::$1" 2>/dev/null | sed -n "s/^V='\(.*\)'$/\1/p")
+    [ -n "$v" ] && [ "$v" != "0" ]
+}
+apt_periodic_enabled() { # APT::Periodic::Enable is unset (on) or not "0"
+    ! apt-config shell V APT::Periodic::Enable 2>/dev/null | grep -qx "V='0'"
+}
+auto_updates_in_effect() {
+    apt_periodic_enabled && apt_periodic_on Update-Package-Lists && apt_periodic_on Unattended-Upgrade || return 1
+    command -v systemctl >/dev/null 2>&1 || return 0
+    local t; for t in $APT_TIMERS; do systemctl is-enabled "$t" 2>/dev/null | grep -qx enabled || return 1; done
+}
+fix_auto_updates() {
+    local dir="$STATE_DIR/auto-updates" t
+    case "$1" in
+        apply)
+            command -v apt-config >/dev/null 2>&1 && command -v unattended-upgrade >/dev/null 2>&1 || return 3
+            # APT::Periodic::Enable "0" turns every periodic apt job off: someone chose that, so leave it to them.
+            apt_periodic_enabled || return 9
+            mkdir -p "$dir"
+            for t in $APT_TIMERS; do
+                [ -e "$dir/$t" ] || { systemctl is-enabled "$t" 2>/dev/null || true; } > "$dir/$t"
+                grep -qx masked "$dir/$t" && { forget auto-updates; return 9; }
+            done
+            own_file auto-updates "$AUTO_UPGRADES_FILE" 644 "// NixGuard endpoint hardening (auto-updates). Undo it from the NixGuard app.
+// Turns on the OS's own unattended-upgrades; what it installs is set in 50unattended-upgrades.
+APT::Periodic::Update-Package-Lists \"1\";
+APT::Periodic::Unattended-Upgrade \"1\";"
+            # A later apt.conf.d file that sets either to 0 wins: take ours back and say so.
+            if ! { apt_periodic_on Update-Package-Lists && apt_periodic_on Unattended-Upgrade; }; then
+                restore_files auto-updates; forget auto-updates; return 9
+            fi
+            for t in $APT_TIMERS; do grep -qx disabled "$dir/$t" && service_cmd enable --now "$t"; done; true ;;
+        undo)
+            restore_files auto-updates
+            for t in $APT_TIMERS; do grep -qx disabled "$dir/$t" 2>/dev/null && service_cmd disable --now "$t"; done; true ;;
+        check) auto_updates_in_effect ;;
+    esac
+}
+
+# CIS "default user shell timeout is configured": interactive shells idle at the prompt for 15 minutes close
+# (TMOUT=900, readonly, exported, in a profile.d file of its own). A running program is never interrupted. Refused with
+# "set-elsewhere" when another file already makes TMOUT read-only: ours could not take effect.
+TMOUT_FILE="/etc/profile.d/60-nixguard-tmout.sh"
+shell_profiles() { # the files the CIS check reads, ours included
+    local f; for f in "$R/etc/bashrc" "$R/etc/profile" "$R"/etc/profile.d/*.sh; do [ -f "$f" ] && echo "$f"; done
+}
+fix_shell_timeout() {
+    case "$1" in
+        apply)
+            local f; while read -r f; do
+                [ "$f" = "$R$TMOUT_FILE" ] && continue
+                grep -qE '^[[:space:]]*(readonly|declare[[:space:]]+-[a-z]*r[a-z]*|typeset[[:space:]]+-[a-z]*r[a-z]*)[[:space:]]+TMOUT' "$f" && return 9
+            done < <(shell_profiles)
+            own_file shell-timeout "$TMOUT_FILE" 644 "# NixGuard endpoint hardening (shell-timeout). Undo it from the NixGuard app.
+# Interactive shells idle at the prompt for 15 minutes close. Running programs are not affected.
+TMOUT=900
+readonly TMOUT
+export TMOUT" ;;
+        undo) restore_files shell-timeout ;;
+        check)
+            local all; all=$(shell_profiles | while read -r f; do cat "$f"; done)
+            echo "$all" | grep -oE 'TMOUT[[:space:]]*=[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' | awk '$1 > 0 && $1 <= 900 {ok=1} END {exit !ok}' \
+                && echo "$all" | grep -qE 'readonly[[:space:]]+TMOUT' && echo "$all" | grep -qE 'export[[:space:]]+TMOUT' ;;
+    esac
+}
+
+# CIS "sshd Banner is configured": the SSH server shows /etc/issue.net before login. Refused with "needs-login-banners"
+# until /etc/issue.net holds a banner without OS details (the login-banners fix), so SSH never shows the OS version to
+# anyone who connects. A drop-in read before the others, checked with sshd -t before reload.
+SSHD_BANNER_DROPIN="/etc/ssh/sshd_config.d/00-nixguard-banner.conf"
+fix_sshd_banner() {
+    command -v sshd >/dev/null 2>&1 || return 3
+    case "$1" in
+        apply)
+            fix_login_banners check || return 10
+            own_file sshd-banner "$SSHD_BANNER_DROPIN" 600 "# NixGuard endpoint hardening (sshd-banner). Undo it from the NixGuard app.
+Banner /etc/issue.net"
+            if ! sshd -t >/dev/null 2>&1; then restore_files sshd-banner; forget sshd-banner; return 4; fi
+            service_cmd reload ssh || service_cmd reload sshd; true ;;
+        undo) restore_files sshd-banner; sshd -t >/dev/null 2>&1 && { service_cmd reload ssh || service_cmd reload sshd; }; true ;;
+        check) sshd -T 2>/dev/null | grep -qx 'banner /etc/issue.net' ;;
+    esac
+}
+
 # --- Main ----------------------------------------------------------------------------------------------------------
 read -r INPUT_JSON
 [ -n "$INPUT_JSON" ] || { log_msg "Error: No input received from stdin."; exit 1; }
@@ -406,7 +579,7 @@ RAW_RUN=$(echo "$INPUT_JSON" | jq -r '.parameters.extra_args[2] // empty')
 [[ "$RAW_RUN" =~ ^ngr-[a-f0-9]{16,32}$ ]] && RUN_ID="$RAW_RUN"
 case "$RAW_OP" in apply|undo) OP="$RAW_OP" ;; *) log_msg "Error: refused operation."; finish failure invalid-operation ;; esac
 
-FIXES="net-redirects net-rp-filter core-dumps kernel-modules cron-permissions sshd-config-permissions sshd-limits login-banners apport-off rsyslog-file-mode sudo-logfile audit-rules ssh-pq-kex tls-pq-groups"
+FIXES="net-redirects net-rp-filter core-dumps kernel-modules cron-permissions sshd-config-permissions sshd-limits login-banners apport-off rsyslog-file-mode sudo-logfile audit-rules ssh-pq-kex tls-pq-groups host-firewall auto-updates shell-timeout sshd-banner"
 case " $FIXES " in *" $RAW_FIX "*) FIX="$RAW_FIX" ;; *) log_msg "Error: refused fix (not one NixGuard knows)."; finish failure unknown-fix ;; esac
 
 # Debian and Ubuntu only: the fixes use their file layout and service names.
@@ -416,6 +589,8 @@ case "$OS_IDS" in *" debian "*|*" ubuntu "*) ;; *) log_msg "Error: $FIX is only 
 FN="fix_$(echo "$FIX" | tr '-' '_')"
 MODULE_IN_USE=""
 if [ "$OP" = "apply" ]; then
+    # Already in place, and not by NixGuard: change nothing, so there is nothing to undo either.
+    if ! applied "$FIX" && "$FN" check; then log_msg "$FIX is already in place; nothing was changed."; finish success already-compliant; fi
     log_msg "Applying $FIX."
     "$FN" apply; rc=$?
     case "$rc" in
@@ -424,6 +599,10 @@ if [ "$OP" = "apply" ]; then
         4) log_msg "Not applied: the change did not validate and was taken back."; finish failure did-not-validate ;;
         5) log_msg "Not applied: audit rules are immutable until the next reboot."; finish failure audit-immutable ;;
         6) log_msg "Not applied: this OS's OpenSSH or OpenSSL has no post-quantum key exchange yet (needs OpenSSH 9.0+ or OpenSSL 3.5+)."; finish failure pq-unsupported ;;
+        7) log_msg "Not applied: another firewall manager (firewalld, nftables or netfilter-persistent) is in charge; ufw was left off."; finish failure other-firewall ;;
+        8) log_msg "Not applied: the listening ports could not be read (ss), so turning the firewall on could cut a service off."; finish failure ports-unknown ;;
+        9) log_msg "Not applied: another setting on this host keeps it off (a later apt.conf.d file, a masked apt timer, or a read-only TMOUT); change it there."; finish failure set-elsewhere ;;
+        10) log_msg "Not applied: /etc/issue.net still shows OS details; apply login-banners first."; finish failure needs-login-banners ;;
     esac
     mark_applied "$FIX"
     if "$FN" check; then log_msg "Applied $FIX and read it back."; finish success applied; fi
