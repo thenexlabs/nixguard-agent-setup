@@ -37,4 +37,16 @@ else
     echo "WARNING: could not install the post-quantum readiness checks; the scripts above are updated." >&2
 fi
 rm -f "$tmp"
+# The SOC 2 checks, only where they were installed (setup with --soc2): copies from before 2026-12-19 did not parse,
+# so the agent never ran them.
+if [ -f "$SCA_DIR/sca_soc2_linux.yml" ]; then
+    tmp=$(mktemp)
+    if curl -fsSL -o "$tmp" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_linux.yml" && grep -q '^policy:' "$tmp"; then
+        install -m 640 -o root -g wazuh "$tmp" "$SCA_DIR/sca_soc2_linux.yml"
+        echo "Updated $SCA_DIR/sca_soc2_linux.yml (loads at the agent's next restart)"
+    else
+        echo "WARNING: could not update the SOC 2 checks; the scripts above are updated." >&2
+    fi
+    rm -f "$tmp"
+fi
 echo "NixGuard active-response scripts are up to date."
