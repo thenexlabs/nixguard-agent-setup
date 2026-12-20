@@ -135,29 +135,73 @@ Checks (no firewall is touched; fakes stand in for iptables, firewall-cmd, pfctl
 `bash tests/linux-active-response.test.sh`, `bash tests/mac-active-response.test.sh`,
 `python3 -m unittest discover -s tests -p "test_*.py"`, `python3 tests/manager-rules.test.py` (manager rule levels).
 
-### Endpoint hardening (Linux: Debian and Ubuntu)
+### Endpoint hardening (Linux)
 
 `nixguard-harden` applies or undoes one named fix for CIS benchmark checks that Wazuh's Security Configuration
 Assessment (SCA) reports as failed. The NixGuard app runs it as `!nixguard-harden.sh` with extra_args
-`[apply|undo, <fix id>, <run id>]`. It knows only these fixes; any other id is refused:
+`[apply|undo, <fix id>, <run id>]`. It knows only these fixes; any other id is refused. CIS ids in the table are the
+Ubuntu 24.04 policy's; the other distributions' ids are in the script, next to each fix:
 
 | Fix id | What it changes | CIS checks (Ubuntu 24.04 ids) |
 | --- | --- | --- |
 | `net-redirects` | `/etc/sysctl.d/60-nixguard-network.conf`: no ICMP or packet redirects, no source routing, log martians. For hosts that are not routers | 35609, 35612, 35613, 35615, 35616 |
 | `net-rp-filter` | `/etc/sysctl.d/60-nixguard-rp-filter.conf`: strict reverse path filtering. Not for multi-homed hosts with asymmetric routes | 35614 |
-| `core-dumps` | `fs.suid_dumpable = 0` and `* hard core 0` in their own files | 35543 |
+| `core-dumps` | `fs.suid_dumpable = 0` and `* hard core 0` in their own files. Where systemd-coredump is installed, also `Storage=none` and `ProcessSizeMax=0` in `/etc/systemd/coredump.conf` (saved first), which the RHEL-family checks read | 35543; RHEL 9 28031, 28032 |
 | `kernel-modules` | `/etc/modprobe.d/60-nixguard-net-modules.conf`: dccp, tipc, rds, sctp not loadable. Refused while one is loaded | 35604-35607 |
 | `cron-permissions` | `/etc/crontab` 600, cron directories 700, owned by root | 35594-35599 |
 | `sshd-config-permissions` | `/etc/ssh/sshd_config` 600, owned by root | 35640 |
 | `sshd-limits` | `/etc/ssh/sshd_config.d/00-nixguard-hardening.conf`: MaxAuthTries 4, LoginGraceTime 60, MaxStartups 10:30:60, ClientAliveInterval 15, ClientAliveCountMax 3. Checked with `sshd -t` before reload. Never changes who may log in. A client that offers more than 4 keys needs `IdentitiesOnly` | 35646, 35652, 35655, 35657 |
-| `login-banners` | `/etc/issue` and `/etc/issue.net` without OS details | 35547, 35548 |
+| `login-banners` | `/etc/issue` and `/etc/issue.net` without OS details. A symlink (SUSE's `/etc/issue` points into `/run`) is replaced by a file and put back on undo | 35547, 35548 |
 | `apport-off` | Automatic error reporting off (`/etc/default/apport`, `apport.service`) | 35545 |
-| `rsyslog-file-mode` | `/etc/rsyslog.d/60-nixguard.conf`: `$FileCreateMode 0640` | 35719 |
+| `rsyslog-file-mode` | `/etc/rsyslog.d/60-nixguard.conf`: `$FileCreateMode 0640`. `not-installed` without `/etc/rsyslog.conf` | 35719 |
 | `sudo-logfile` | Adds `Defaults logfile=/var/log/sudo.log` to `/etc/sudoers` (saved first; put back if `visudo -c` fails). Not in `/etc/sudoers.d`: the CIS policy's rule for that directory never matches (its file pattern lacks `r:`) | 35664 |
-| `audit-rules` | `/etc/audit/rules.d/60-nixguard.rules`: audit rules for sudoers, the sudo log, time, network environment, identity files, mounts, sessions, logins, AppArmor, chcon/setfacl/chacl/usermod and kernel modules. Never `-e 2`. Not the noisy rules (every failed access or deletion) | 35731, 35733-35735, 35737, 35739-35741, 35743-35748 |
+| `audit-rules` | `/etc/audit/rules.d/60-nixguard.rules`: audit rules for sudoers, the sudo log, time, network environment, identity files, mounts, sessions, logins, AppArmor or SELinux, chcon/setfacl/chacl/usermod and kernel modules. Never `-e 2`. Not the noisy rules (every failed access or deletion) | 35731, 35733-35735, 35737, 35739-35741, 35743-35748 |
 
-| `ssh-pq-kex` | `/etc/ssh/sshd_config.d/00-nixguard-pq-kex.conf`: hybrid post-quantum key exchange first (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`, whichever this OpenSSH has), then the server's other key exchanges in their old order, without SHA-1 ones. Checked with `sshd -t` before reload. Refused with `pq-unsupported` on OpenSSH older than 9.0 | PQC 7004, 7005 |
-| `tls-pq-groups` | Only where `/etc/ssl/openssl.cnf` pins a `Groups`/`Curves` list without `X25519MLKEM768`: puts it first in that list (OpenSSL 3.5+ already prefers it by default). Read back with a real TLS 1.3 handshake on 127.0.0.1 offering only `X25519MLKEM768`; put back if it fails. TLS services use it after their next restart. Refused with `pq-unsupported` on OpenSSL older than 3.5 | PQC 7002 |
+| `ssh-pq-kex` | `/etc/ssh/sshd_config.d/00-nixguard-pq-kex.conf`: hybrid post-quantum key exchange first (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`, whichever this OpenSSH has), then the server's other key exchanges in their old order, without SHA-1 ones. Checked with `sshd -t` before reload. Refused with `pq-unsupported` on OpenSSH older than 9.0, and with `crypto-policies` where the OS's system-wide crypto policy sets SSH algorithms (`/etc/crypto-policies/config`: RHEL 8+, Fedora, Amazon Linux 2023, newer SUSE) | PQC 7004, 7005 |
+| `tls-pq-groups` | Only where `/etc/ssl/openssl.cnf` pins a `Groups`/`Curves` list without `X25519MLKEM768`: puts it first in that list (OpenSSL 3.5+ already prefers it by default). Read back with a real TLS 1.3 handshake on 127.0.0.1 offering only `X25519MLKEM768`; put back if it fails. TLS services use it after their next restart. Refused with `pq-unsupported` on OpenSSL older than 3.5, and with `crypto-policies` as above | PQC 7002 |
+| `host-firewall` | Turns ufw on without cutting anything off: every port listening on a non-loopback address at that moment (`ss -lntu`) gets an allow rule first (comment `nixguard`), plus CIS's loopback rules (allow in and out on `lo`, deny `127.0.0.0/8` and `::1` from elsewhere). When ufw is already on, its rules are the owner's: only the loopback rules are added and no port is opened. Default policies in `/etc/default/ufw` are not changed. Refused with `other-firewall` while firewalld, nftables or netfilter-persistent is active, with `ports-unknown` if the listening ports cannot be read, and with `not-installed` without ufw. If ufw refuses any step, everything is put back. A service started later needs its own allow rule. **RHEL family, Amazon Linux and SUSE: firewalld**, same rule: when it is off, every listening port goes into the default zone (`firewall-offline-cmd`) before it starts, and into every other active zone once it runs; each is read back in every active zone, and if any is missing firewalld is stopped and `/etc/firewalld` put back. When it already runs, nothing is opened; only its start at boot is turned on. Refused with `other-firewall` while ufw, nftables, iptables or SuSEfirewall2 is active or Docker runs, and with `not-installed` without firewalld (Amazon Linux 2 ships none) | 35622, 35623; RHEL 8 5097, SLES 15 21077, Amazon Linux 2 20580; SOC 2 2003 |
+| `auto-updates` | `/etc/apt/apt.conf.d/60-nixguard-auto-upgrades`: `APT::Periodic::Update-Package-Lists` and `Unattended-Upgrade` "1"; enables `apt-daily.timer` and `apt-daily-upgrade.timer` if they are disabled. What gets installed stays the OS's choice (`50unattended-upgrades`: security updates by default) and it never reboots unless that file already says so. Never installs a package (`not-installed` without unattended-upgrades). Refused with `set-elsewhere` when a masked apt timer, `APT::Periodic::Enable "0"` or a later apt.conf.d file keeps it off. Other OS families: see [Automatic updates by OS](#automatic-updates-by-os) | SOC 2 2008 |
+| `shell-timeout` | `/etc/profile.d/60-nixguard-tmout.sh`: `TMOUT=900`, read-only, exported. Interactive shells idle at the prompt for 15 minutes close; running programs are not affected. Refused with `set-elsewhere` when another file already makes `TMOUT` read-only | 35705 |
+| `sshd-banner` | `/etc/ssh/sshd_config.d/00-nixguard-banner.conf`: `Banner /etc/issue.net`. Checked with `sshd -t` before reload. Refused with `needs-login-banners` until `/etc/issue.net` holds no OS details (the `login-banners` fix), so SSH never shows the OS version before login | 35644 |
+| `ssh-root-login` | `PermitRootLogin no` as the first line of `/etc/ssh/sshd_config` (sshd uses the first value; the CIS and SOC 2 checks read that file), with a comment line; undo takes exactly those two lines out. Refused with `no-other-admin` unless this host's own files show another way to run commands as root over SSH: a user with a login shell whom sudoers lets run any command (directly or through a group such as `sudo` or `wheel`), who can log in over SSH (a key in `~/.ssh/authorized_keys`, or a password while sshd takes passwords) and can then use sudo (`NOPASSWD`, or a password of their own). Also refused while sshd has `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups`. Checked with `sshd -t` before reload; open sessions stay | 35659; SOC 2 2002 |
+| `account-file-permissions` | Only takes permissions away: `/etc/passwd`, `/etc/group` and their `-` backups at most 644, root:root; the shadow files at most 640 with group root or shadow (Debian, Ubuntu, SUSE, Alpine) or 000 root:root (RHEL family, as it ships). Modes and owners saved first | 35761-35768 |
+
+#### Which OS gets which fix
+
+The OS family comes from `/etc/os-release` (read, never run). A fix that does not fit the host is refused with
+`unsupported-os` (apply only; undo always works from what was saved), and so is any OS not listed here.
+
+| Family | `ID` / `ID_LIKE` | Differences |
+| --- | --- | --- |
+| Debian, Ubuntu | `debian`, `ubuntu` | All fixes, as above |
+| RHEL, Rocky, Alma, CentOS Stream, Fedora, Amazon Linux 2 and 2023 | `rhel`, `centos`, `fedora`, `amzn` | No `apport-off`. firewalld, dnf-automatic or yum-cron. Shadow files 000. `ssh-pq-kex` and `tls-pq-groups` refused with `crypto-policies` (not on Amazon Linux 2) |
+| SLES, openSUSE Leap and Tumbleweed, SLE Micro | `suse`, `opensuse` | No `apport-off`. firewalld, a zypper patch timer or transactional-update. `crypto-policies` as above where the host has them |
+| Alpine | `alpine` | Only the fixes whose files Alpine reads the same way. Refused there: `core-dumps` (no PAM limits), `audit-rules`, `host-firewall`, `auto-updates` (no standard updater), `shell-timeout` (ash has no `TMOUT`), `apport-off`. The script needs `bash` and `jq`, which Alpine does not have by default, and the setup script does not install Alpine agents |
+
+Every fix needs `awk`, `sed`, `grep` and `stat`; without one (openSUSE Tumbleweed's container image has no `awk`) every
+fix is refused with `not-installed` before anything is read.
+
+The sshd fixes (`sshd-limits`, `sshd-banner`, `ssh-pq-kex`) write drop-ins in `/etc/ssh/sshd_config.d`. Where
+`sshd_config` reads no drop-ins (RHEL 8, Amazon Linux 2), one line,
+`Include /etc/ssh/sshd_config.d/00-nixguard-*.conf`, goes at its top with a comment line, and leaves again with the last
+NixGuard drop-in. Where only the OS's own copy in `/usr/etc/ssh` exists and it reads no drop-ins, they are refused with
+`sshd-config-layout`: writing `/etc/ssh/sshd_config` would replace the OS's whole configuration.
+
+#### Automatic updates by OS
+
+| OS | What `auto-updates` turns on | Refused |
+| --- | --- | --- |
+| Debian, Ubuntu | unattended-upgrades, as above | `not-installed`, `set-elsewhere` |
+| RHEL, Rocky, Alma, Fedora | dnf-automatic: `/etc/dnf/automatic.conf` saved, `apply_updates = yes` and, unless it already installed updates, `upgrade_type = security`; `dnf-automatic.timer` on. Reboots stay as that file says (`never` by default). Fedora 41+ (dnf5) has no file in `/etc`: one of NixGuard's own overrides the defaults in `/usr/share/dnf5` | `not-installed` without dnf-automatic; `set-elsewhere` while the timer is masked |
+| CentOS Stream | Nothing | `no-security-errata`: its repositories publish no security advisories, so security-only updates would install nothing |
+| Amazon Linux 2023 | dnf-automatic, as for RHEL | `release-locked` while the repository is locked to one release (the default: fixes come in new releases, so nothing would be installed); set `releasever=latest` first |
+| Amazon Linux 2 | yum-cron: `/etc/yum/yum-cron.conf` saved, `apply_updates = yes` and, unless it already installed updates, `update_cmd = security`; `yum-cron.service` on | `not-installed` without yum-cron |
+| SLES, openSUSE Leap and Tumbleweed | A timer of NixGuard's own, `nixguard-security-patch.timer`, runs `zypper --non-interactive patch --category security` daily (zypper skips any patch that needs a person, and never reboots). Already in place when `os-update.timer`, `transactional-update.timer` or a YaST online-update cron job is on | `not-installed` without zypper or systemd |
+| SLE Micro, openSUSE MicroOS | `transactional-update.timer` on; updates take effect at the next reboot, which stays the OS's choice | `set-elsewhere` while it is masked |
+
+SOC 2 check 2008 reads each of these back (one rule per package manager, condition `any`). Wazuh runs an SCA command
+without a shell, so each rule runs its test in `sh -c`; checked on a Wazuh 4.14.1 SCA scan (2026-12-19) for apt, dnf,
+yum-cron and the SUSE timers, on and off.
 
 The two `pq` fixes only turn on hybrid key exchange (classical X25519 combined with ML-KEM, FIPS 203, or sntrup761) that
 the OS's own OpenSSH and OpenSSL already ship. They never add cryptography of their own.
@@ -172,14 +216,30 @@ TLS 1.0/1.1 in the system policy (7006), and RSA host keys of at least 3072 bits
 policy out of the security score. NIST IR 8547 deprecates RSA and elliptic-curve algorithms after 2030 and disallows
 them after 2035.
 
+Before it changes anything, `apply` checks whether the setting is already in place. If it is (and NixGuard did not put it
+there), the result is `success` with reason `already-compliant`, nothing is changed, and undo has nothing to do
+(`not-applied`).
+
 Each fix saves what it changes the first time it runs (`/var/ossec/nixguard-harden/<fix id>/`), so undo puts back
 exactly what was there. It reads its change back and writes one result line like the IP block does (action `harden` or
 `unharden`, target the fix id), which manager rules 100914-100917 store. The SCA score changes at the agent's next SCA
-scan; restarting the agent scans right away. On the lab endpoint (Ubuntu 24.04, 2026-11-13) these fixes cover 41 of its
-134 failed checks.
+scan; restarting the agent scans right away. On the lab endpoint (Ubuntu 24.04, 2026-11-13) the first twelve fixes cover
+41 of its 134 failed checks; `host-firewall`, `shell-timeout` and `sshd-banner` match 4 more of them by title (not yet
+run on the lab endpoint).
 
-Checks: `bash tests/linux-harden.test.sh` (a fake root and fake system commands; applying every fix and undoing every
-fix must leave the fake root byte for byte as it was).
+Checks: `bash tests/linux-harden.test.sh` runs every fix for every OS family above (a fake root with each family's own
+files: apply, already in place, undo, refusals; the fakes are listed at the top of the file). Real systems, 2026-12-19:
+in Debian 12, Ubuntu 24.04, Rocky 9, Alma 9, Fedora 41, Amazon Linux 2 and 2023 and openSUSE Leap 15.6 containers, the
+fixes those images can take (banners, shell timeout, account files, cron, kernel modules, and the refusals of the rest)
+applied with the OS's own tools and undo left `/etc` byte for byte as before; Tumbleweed's image refused everything (no
+`awk`). With a real OpenSSH 9.6 server (Ubuntu 24.04 container), `ssh-root-login` refused with no other admin, then
+blocked root's key login while the sudo user still logged in and ran `sudo -n`, and undo let root in again; with the
+`Include` line removed, `sshd-limits`, `sshd-banner` and their undo left `sshd_config` byte for byte as before.
+firewalld, dnf-automatic, yum-cron, zypper and Alpine were not run for real (no packages in the images): faked only.
+On Ubuntu, `host-firewall`, `auto-updates`, `shell-timeout` and `sshd-banner` were also run against the real ufw, iptables, ss, apt-config and sshd in an Ubuntu 24.04 container (2026-12-19; only
+systemctl was a stub, as the container has no systemd): with the firewall on, the SSH server and a web app that were
+listening still answered and a server started afterwards was blocked; undo left `/etc/ufw` byte for byte as before and
+ufw off.
 
 ### Self-healing security patches (Linux: Debian and Ubuntu)
 
