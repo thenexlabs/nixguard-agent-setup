@@ -16,12 +16,16 @@ checks:
   - id: 2001
     title: "SSH Protocol 2 is enforced"
     description: "SSH Protocol 1 is obsolete and has known security vulnerabilities. Only Protocol 2 should be used."
-    remediation: "In /etc/ssh/sshd_config, ensure the 'Protocol' line is set to '2'."
+    remediation: "Run OpenSSH 7.4 or later, which speaks only protocol 2. On an older OpenSSH, set 'Protocol 2' in /etc/ssh/sshd_config and restart sshd."
     compliance:
       - tsc: ["CC6.1"]
     rules:
-      # CORRECTED: The check for file existence is now part of the rule itself.
-      - "f:/etc/ssh/sshd_config -> r:^Protocol\s+2"
+      # What sshd runs with, not a line in sshd_config: OpenSSH 7.4 removed protocol 1 and the Protocol option, so the old
+      # rule ("Protocol 2" in sshd_config) failed on every current host. "sshd -T" prints no protocol line there; older
+      # versions print "protocol 2", "1" or "2,1". The first rule makes sure sshd -T printed its configuration (an error
+      # prints no "port" line, so it fails). With no sshd at all the check is "not applicable".
+      - 'c:sshd -T -> r:^port\s+\d+'
+      - 'not c:sshd -T -> r:^protocol\s+1|^protocol\s+2,1'
     condition: "all"
 
   - id: 2002
@@ -32,7 +36,7 @@ checks:
       - tsc: ["CC6.1", "CC6.2"]
     rules:
       # CORRECTED: The check for file existence is now part of the rule itself.
-      - "f:/etc/ssh/sshd_config -> r:^PermitRootLogin\s+no"
+      - 'f:/etc/ssh/sshd_config -> r:^PermitRootLogin\s+no'
     condition: "all"
 
   - id: 2003
@@ -42,8 +46,9 @@ checks:
     compliance:
       - tsc: ["CC6.1"]
     rules:
-      # This rule uses '&&' to check for either ufw (Debian/Ubuntu) or firewalld (RHEL/CentOS).
-      - "c:ufw status -> r:^Status:\s+active && c:firewall-cmd --state -> r:^running"
+      # Either ufw (Debian/Ubuntu) or firewalld (RHEL/CentOS) is active: one rule each, condition "any".
+      - 'c:ufw status -> r:^Status:\s+active'
+      - 'c:firewall-cmd --state -> r:^running'
     condition: "any"
 
   - id: 2004
@@ -54,18 +59,21 @@ checks:
       - tsc: ["CC6.2"]
     rules:
       # CORRECTED: The check for file existence is now part of the rule itself.
-      - "f:/etc/login.defs -> n:^PASS_MIN_LEN\s+(\d+) compare >= 8"
+      - 'f:/etc/login.defs -> n:^PASS_MIN_LEN\s+(\d+) compare >= 8'
     condition: "all"
 
   - id: 2005
     title: "No user accounts have empty passwords"
     description: "Accounts with empty passwords present a severe security risk."
-    remediation: "Review the output of 'getent shadow' and lock any accounts that have an empty password field."
+    remediation: "Lock or set a password for every account whose password field in /etc/shadow is empty (passwd -l <user>)."
     compliance:
       - tsc: ["CC6.2"]
     rules:
-      # CORRECTED: The check for command existence is now part of the rule itself.
-      - "c:which getent -> r:getent && not c:getent shadow | cut -d: -f2 | grep -q '^$'"
+      # Wazuh runs a command without a shell, and a second "c:" after "&&" is a pattern, not a rule: on a Wazuh 4.14.1 scan
+      # the old rule failed with or without an empty password ("not applicable" with no `which`). sh -c prints the word
+      # only when grep read /etc/shadow and found no empty password field (exit 1); a missing or unreadable file is exit
+      # 2, so it fails. NIS "+"/"-" lines are skipped.
+      - 'c:sh -c "grep -q ''^[^:+-][^:]*::'' /etc/shadow; test $? -eq 1 && echo no-empty-passwords" -> r:^no-empty-passwords$'
     condition: "all"
 
   - id: 2006
@@ -75,8 +83,9 @@ checks:
     compliance:
       - tsc: ["CC7.1", "CC7.2"]
     rules:
-      # CORRECTED: The check for command existence is now part of the rule itself.
-      - "c:which systemctl -> r:systemctl && c:systemctl is-active auditd -> r:^active"
+      # One command: the old second "c:" after "&&" was a pattern, so 2006 failed even with auditd active (Wazuh 4.14.1).
+      # Without systemctl it is "not applicable", as the old `which systemctl` guard meant.
+      - 'c:systemctl is-active auditd -> r:^active$'
     condition: "all"
 
   - id: 2007
@@ -86,5 +95,23 @@ checks:
     compliance:
       - tsc: ["CC7.1"]
     rules:
-      - "a:syscheck.disabled -> n:0"
+      # "a:" is not an SCA rule type: Wazuh 4.9.2 and 4.14.1 rejected this check ("Invalid rule format") and skipped the
+      # whole policy. This reads every <syscheck> block of the agent's ossec.conf: one must exist and none may say
+      # <disabled>yes. A missing file prints nothing, so it fails.
+      - 'c:sh -c "sed -n ''/<syscheck>/,/<.syscheck>/p'' /var/ossec/etc/ossec.conf | grep -q ''<syscheck>'' && ! sed -n ''/<syscheck>/,/<.syscheck>/p'' /var/ossec/etc/ossec.conf | grep -q ''<disabled>[[:space:]]*yes'' && echo fim-on" -> r:^fim-on$'
+    condition: "all"
+
+  - id: 2008
+    title: "Automatic security updates are enabled"
+    description: "Unattended security updates close known vulnerabilities without waiting for someone to patch by hand."
+    remediation: "Turn on the OS's own unattended updater: unattended-upgrades with APT::Periodic::Update-Package-Lists and APT::Periodic::Unattended-Upgrade \"1\" (Debian, Ubuntu), dnf-automatic with apply_updates = yes (RHEL, Rocky, Alma, Fedora, Amazon Linux 2023), yum-cron with apply_updates = yes (Amazon Linux 2), or a daily zypper patch or transactional-update timer (SUSE) (NixGuard hardening fix auto-updates)."
+    compliance:
+      - tsc: ["CC7.1", "CC8.1"]
+    rules:
+      # One rule per package manager, condition "any". Wazuh runs a command without a shell, so each test runs in
+      # sh -c and prints its word only when every part of it holds (checked on a Wazuh 4.14.1 SCA scan, 2026-12-19).
+      - 'c:sh -c "dpkg -s unattended-upgrades 2>/dev/null | grep -q ''^Status: install ok installed'' && apt-config dump | grep -q ''^APT::Periodic::Update-Package-Lists \"1\";'' && apt-config dump | grep -q ''^APT::Periodic::Unattended-Upgrade \"1\";'' && ! apt-config dump | grep -q ''^APT::Periodic::Enable \"0\";'' && echo apt-auto-updates-on" -> r:^apt-auto-updates-on$'
+      - 'c:sh -c "{ systemctl is-enabled dnf-automatic-install.timer 2>/dev/null | grep -qx enabled; } || { systemctl is-enabled dnf-automatic.timer 2>/dev/null | grep -qx enabled && grep -qiE ''^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1|on)[[:space:]]*$'' /etc/dnf/automatic.conf; } && echo dnf-auto-updates-on" -> r:^dnf-auto-updates-on$'
+      - 'c:sh -c "systemctl is-enabled yum-cron 2>/dev/null | grep -qx enabled && grep -qiE ''^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1|on)[[:space:]]*$'' /etc/yum/yum-cron.conf && echo yum-cron-on" -> r:^yum-cron-on$'
+      - 'c:sh -c "for t in transactional-update.timer os-update.timer nixguard-security-patch.timer; do systemctl is-enabled $t 2>/dev/null | grep -qx enabled && echo suse-auto-updates-on && break; done" -> r:^suse-auto-updates-on$'
     condition: "any"
