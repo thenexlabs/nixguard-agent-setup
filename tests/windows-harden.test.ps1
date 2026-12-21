@@ -19,8 +19,8 @@ function Reset-Fake {
     $script:Lockout = @{ Threshold = 10; Duration = 10; Window = 10 }   # Windows 11 22H2+ defaults
     $script:FakeAudit = @{}        # GUID -> 0..3
     foreach ($g in $script:AUDIT.Keys) { $script:FakeAudit[$g] = 0 }
-    $script:FakeAudit['{0CCE9215-69AE-11D9-BED3-08002B30309D}'] = 1   # Logon: success, as Windows ships it
-    $script:FakeAudit['{0CCE9216-69AE-11D9-BED3-08002B30309D}'] = 1   # Logoff
+    $script:FakeAudit['{0CCE9215-69AE-11D9-BED3-505054503030}'] = 1   # Logon: success, as Windows ships it
+    $script:FakeAudit['{0CCE9216-69AE-11D9-BED3-505054503030}'] = 1   # Logoff
     $script:Computer = @{ PartOfDomain = $false; DomainController = $false }
     $script:Defender = 'active'
     $script:Smb1InUse = $false
@@ -60,7 +60,8 @@ function Set-NgLockoutValue([string]$Setting, [int]$Value) {
 }
 function Get-NgComputer { return $script:Computer }
 function Get-NgAuditSettings { if ($script:FakeAudit -eq $null) { return $null }; return $script:FakeAudit.Clone() }
-function Set-NgAudit([string]$Guid, [int]$Value) { [void]$script:Calls.Add("audit $Guid $Value"); if (-not $script:AuditIgnored) { $script:FakeAudit[$Guid] = $Value } }
+# auditpol refuses a GUID that is not one of Windows' subcategories ({0CCE92xx-69AE-11D9-BED3-505054503030}); so does the fake.
+function Set-NgAudit([string]$Guid, [int]$Value) { [void]$script:Calls.Add("audit $Guid $Value"); if ($Guid -cnotmatch '^\{0CCE92[0-4][0-9A-F]-69AE-11D9-BED3-505054503030\}$') { throw 'parameter is incorrect' }; if ($script:FailNext -eq $Guid) { throw 'access denied' }; if (-not $script:AuditIgnored) { $script:FakeAudit[$Guid] = $Value } }
 function Get-NgDefenderMode { return $script:Defender }
 function Test-NgSmb1InUse { return $script:Smb1InUse }
 
@@ -148,15 +149,15 @@ Check 'lockout undo order' restored (Result reason)
 Check 'lockout back to 5 minutes' '10/5/5' "$($script:Lockout.Threshold)/$($script:Lockout.Duration)/$($script:Lockout.Window)"
 
 Reset-Fake
-$script:FakeAudit['{0CCE9215-69AE-11D9-BED3-08002B30309D}'] = 3
-$script:FakeAudit['{0CCE9237-69AE-11D9-BED3-08002B30309D}'] = 3   # stricter than asked (success and failure)
+$script:FakeAudit['{0CCE9215-69AE-11D9-BED3-505054503030}'] = 3
+$script:FakeAudit['{0CCE9237-69AE-11D9-BED3-505054503030}'] = 3   # stricter than asked (success and failure)
 Run apply win-audit-policy
 Check 'audit applied' applied (Result reason)
-Check 'audit never removes failure auditing' 3 $script:FakeAudit['{0CCE9237-69AE-11D9-BED3-08002B30309D}']
+Check 'audit never removes failure auditing' 3 $script:FakeAudit['{0CCE9237-69AE-11D9-BED3-505054503030}']
 Check 'audit logon untouched' 0 @($script:Calls | Where-Object { $_ -like 'audit {0CCE9215*' }).Count
 Check 'audit force subcategories' 1 (RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'SCENoApplyLegacyAuditPolicy')
 Run undo win-audit-policy
-Check 'audit undo keeps the stricter one' 3 $script:FakeAudit['{0CCE9237-69AE-11D9-BED3-08002B30309D}']
+Check 'audit undo keeps the stricter one' 3 $script:FakeAudit['{0CCE9237-69AE-11D9-BED3-505054503030}']
 Check 'audit undo removes the Lsa value' '(absent)' (RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'SCENoApplyLegacyAuditPolicy')
 Check 'audit undo keeps the Lsa key' 700 (RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'LsaPid')
 
@@ -223,6 +224,25 @@ Check 'write refused: put back' $before (Snapshot)
 Check 'write refused: no state' False (Test-Path (Join-Path $script:StateRoot 'win-autoplay-off'))
 
 # The change does not read back.
+Reset-Fake
+# One subcategory Windows refuses: everything set before it goes back, the registry value too, and no state is left.
+Reset-Fake
+$before = Snapshot
+$script:FailNext = '{0CCE9212-69AE-11D9-BED3-505054503030}'
+Run apply win-audit-policy
+Check 'audit refused half way' change-failed (Result reason)
+Check 'audit refused half way puts everything back' $before (Snapshot)
+Check 'audit refused half way leaves no state' $false (Test-Path (Join-Path $script:StateRoot 'win-audit-policy'))
+# A record that cannot be put back does not stop the others, and the saved state is kept for another undo.
+Reset-Fake
+Run apply win-audit-policy
+$script:FailNext = '{0CCE9210-69AE-11D9-BED3-505054503030}'
+Run undo win-audit-policy
+Check 'undo with one refusal fails' change-failed (Result reason)
+Check 'undo with one refusal still restores the rest' '(absent)' (RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'SCENoApplyLegacyAuditPolicy')
+$script:FailNext = ''
+Run undo win-audit-policy
+Check 'undo again finishes' restored (Result reason)
 Reset-Fake
 $script:AuditIgnored = $true
 Run apply win-audit-policy

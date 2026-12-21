@@ -163,26 +163,36 @@ function Set-NgSavedReg([string]$Id, [string]$Path, [string]$Name, [string]$Type
     Set-NgReg $Path $Name $Type $Value
 }
 
-# Puts back everything a fix saved, newest first.
+# Puts back one saved record.
+function Restore-NgRecord($r) {
+    switch ([string]$r.Kind) {
+        'reg' {
+            if ($r.Existed) {
+                $value = $r.Value
+                if ($r.Type -eq 'DWord') { $value = [int]$value } elseif ($r.Type -eq 'QWord') { $value = [long]$value } elseif ($r.Type -eq 'MultiString') { $value = [string[]]@($value) }
+                Set-NgReg $r.Path $r.Name $r.Type $value
+            } else {
+                Remove-NgReg $r.Path $r.Name
+                if (-not $r.KeyExisted) { Remove-NgKeyIfEmpty $r.Path }
+            }
+        }
+        'lockout' { Set-NgLockout @{ Threshold = [int]$r.Threshold; Duration = [int]$r.Duration; Window = [int]$r.Window } }
+        'audit' {
+            # Already as it was (the change that was saved for never took): nothing to put back.
+            $now = Get-NgAuditSettings
+            $current = 0; if ($null -ne $now -and $now.ContainsKey([string]$r.Guid)) { $current = $now[[string]$r.Guid] }
+            if ($null -eq $now -or $current -ne [int]$r.Value) { Set-NgAudit ([string]$r.Guid) ([int]$r.Value) }
+        }
+    }
+}
+# Puts back everything a fix saved, newest first. One record Windows refuses does not stop the others; it throws at the
+# end, so the caller keeps the saved state and the undo can be tried again.
 function Restore-NgSaved([string]$Id) {
     $records = @(Read-NgSaved $Id)
     [array]::Reverse($records)
-    foreach ($r in $records) {
-        switch ([string]$r.Kind) {
-            'reg' {
-                if ($r.Existed) {
-                    $value = $r.Value
-                    if ($r.Type -eq 'DWord') { $value = [int]$value } elseif ($r.Type -eq 'QWord') { $value = [long]$value } elseif ($r.Type -eq 'MultiString') { $value = [string[]]@($value) }
-                    Set-NgReg $r.Path $r.Name $r.Type $value
-                } else {
-                    Remove-NgReg $r.Path $r.Name
-                    if (-not $r.KeyExisted) { Remove-NgKeyIfEmpty $r.Path }
-                }
-            }
-            'lockout' { Set-NgLockout @{ Threshold = [int]$r.Threshold; Duration = [int]$r.Duration; Window = [int]$r.Window } }
-            'audit' { Set-NgAudit ([string]$r.Guid) ([int]$r.Value) }
-        }
-    }
+    $failed = 0
+    foreach ($r in $records) { try { Restore-NgRecord $r } catch { $failed++ } }
+    if ($failed -gt 0) { throw "$failed saved setting(s) could not be put back" }
 }
 
 function Test-NgRegIs([string]$Path, [string]$Name, $Value) {
@@ -270,21 +280,21 @@ function Invoke-FixWinAccountLockout([string]$Mode) {
 # auditing where a check asks for it; never removes any. Not the noisy ones (process creation, file shares, object
 # access, privilege use).
 $script:AUDIT = [ordered]@{
-    '{0CCE923F-69AE-11D9-BED3-08002B30309D}' = 3  # Credential Validation
-    '{0CCE9237-69AE-11D9-BED3-08002B30309D}' = 1  # Security Group Management
-    '{0CCE9235-69AE-11D9-BED3-08002B30309D}' = 3  # User Account Management
-    '{0CCE9217-69AE-11D9-BED3-08002B30309D}' = 2  # Account Lockout
-    '{0CCE9249-69AE-11D9-BED3-08002B30309D}' = 1  # Group Membership
-    '{0CCE9216-69AE-11D9-BED3-08002B30309D}' = 1  # Logoff
-    '{0CCE9215-69AE-11D9-BED3-08002B30309D}' = 3  # Logon
-    '{0CCE921C-69AE-11D9-BED3-08002B30309D}' = 3  # Other Logon/Logoff Events
-    '{0CCE921B-69AE-11D9-BED3-08002B30309D}' = 1  # Special Logon
-    '{0CCE922F-69AE-11D9-BED3-08002B30309D}' = 1  # Audit Policy Change
-    '{0CCE9230-69AE-11D9-BED3-08002B30309D}' = 1  # Authentication Policy Change
-    '{0CCE9231-69AE-11D9-BED3-08002B30309D}' = 1  # Authorization Policy Change
-    '{0CCE9210-69AE-11D9-BED3-08002B30309D}' = 1  # Security State Change
-    '{0CCE9211-69AE-11D9-BED3-08002B30309D}' = 1  # Security System Extension
-    '{0CCE9212-69AE-11D9-BED3-08002B30309D}' = 3  # System Integrity
+    '{0CCE923F-69AE-11D9-BED3-505054503030}' = 3  # Credential Validation
+    '{0CCE9237-69AE-11D9-BED3-505054503030}' = 1  # Security Group Management
+    '{0CCE9235-69AE-11D9-BED3-505054503030}' = 3  # User Account Management
+    '{0CCE9217-69AE-11D9-BED3-505054503030}' = 2  # Account Lockout
+    '{0CCE9249-69AE-11D9-BED3-505054503030}' = 1  # Group Membership
+    '{0CCE9216-69AE-11D9-BED3-505054503030}' = 1  # Logoff
+    '{0CCE9215-69AE-11D9-BED3-505054503030}' = 3  # Logon
+    '{0CCE921C-69AE-11D9-BED3-505054503030}' = 3  # Other Logon/Logoff Events
+    '{0CCE921B-69AE-11D9-BED3-505054503030}' = 1  # Special Logon
+    '{0CCE922F-69AE-11D9-BED3-505054503030}' = 1  # Audit Policy Change
+    '{0CCE9230-69AE-11D9-BED3-505054503030}' = 1  # Authentication Policy Change
+    '{0CCE9231-69AE-11D9-BED3-505054503030}' = 1  # Authorization Policy Change
+    '{0CCE9210-69AE-11D9-BED3-505054503030}' = 1  # Security State Change
+    '{0CCE9211-69AE-11D9-BED3-505054503030}' = 1  # Security System Extension
+    '{0CCE9212-69AE-11D9-BED3-505054503030}' = 3  # System Integrity
 }
 $script:LSA = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
 function Invoke-FixWinAuditPolicy([string]$Mode) {
@@ -409,10 +419,12 @@ function Invoke-NgHarden([string]$RawOp, [string]$RawFix, [string]$RawRun) {
             Write-NgLog "Applying $RawFix."
             $refused = & $fn 'apply'
         } catch {
-            # Whatever this run had changed is put back before reporting (the saved state is kept only if it was
-            # applied before, so an earlier apply can still be undone).
-            Write-NgLog "Not applied: Windows did not accept the change ($($_.Exception.GetType().Name)); it was taken back."
-            try { if (-not (Test-NgApplied $RawFix)) { Restore-NgSaved $RawFix; Clear-NgState $RawFix } } catch { }
+            # Whatever this run had changed is put back before reporting (the saved state is kept if it was applied before,
+            # or if something could not be put back, so it can still be undone).
+            $kind = $_.Exception.GetType().Name
+            $back = 'it was taken back'
+            try { if (-not (Test-NgApplied $RawFix)) { Restore-NgSaved $RawFix; Clear-NgState $RawFix } else { $back = 'an earlier apply can still be undone' } } catch { $back = 'part of it could not be taken back; undo tries again' }
+            Write-NgLog "Not applied: Windows did not accept the change ($kind); $back."
             Write-NgResult 'failure' 'change-failed'; return 1
         }
         if ($refused) {
