@@ -136,7 +136,7 @@ apply() {
     mkdir -p "$(dirname "$RULES_FILE")"
     if [ -f "$RULES_FILE" ] && [ "$(cat "$RULES_FILE")" = "$new" ]; then
         # Same file, but reload it if the running rules lost the watches (an earlier load failed, or rules were reset).
-        if [ -z "$ROOT" ] && [ "$watches" -gt 0 ] && ! auditctl -l 2>/dev/null | grep -q 'key=nixguard_'; then
+        if [ -z "$ROOT" ] && [ "$watches" -gt 0 ] && ! auditctl -l 2>/dev/null | grep -Eq '(-k |key=)nixguard_'; then
             load_rules || return 1
             echo "reloaded: $watches watches"
         else
