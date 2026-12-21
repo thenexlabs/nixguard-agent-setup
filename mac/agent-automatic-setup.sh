@@ -51,6 +51,7 @@ WAZUH_PKG_URL_ARM="https://packages.wazuh.com/4.x/macos/wazuh-agent-4.7.4-1.arm6
 AR_SCRIPT_URL="${REPO_BASE_URL}/active-response/remove-threat.sh"
 REMEDIATE_SCRIPT_URL="${REPO_BASE_URL}/active-response/nixguard-remediate.sh"
 UNBLOCK_SCRIPT_URL="${REPO_BASE_URL}/active-response/nixguard-unblock-ip.sh"
+HARDEN_SCRIPT_URL="${REPO_BASE_URL}/active-response/nixguard-harden.sh"
 FILEVAULT_SCRIPT_URL="${REPO_BASE_URL}/active-response/filevault_check.sh"
 SOC2_POLICY_URL="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_macos.yml"
 
@@ -164,6 +165,12 @@ install_ar_script() {
     curl -Lo "$unblockPath" "$UNBLOCK_SCRIPT_URL"
     chmod 750 "$unblockPath"
     chown root:wazuh "$unblockPath"
+
+    # 4. nixguard-harden.sh applies or undoes one NixGuard hardening fix (run from the NixGuard app's Hardening view)
+    local hardenPath="$destDir/nixguard-harden.sh"
+    curl -Lo "$hardenPath" "$HARDEN_SCRIPT_URL"
+    chmod 750 "$hardenPath"
+    chown root:wazuh "$hardenPath"
 
     echo "Active Response scripts installed."
 }
