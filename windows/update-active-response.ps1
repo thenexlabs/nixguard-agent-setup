@@ -1,6 +1,7 @@
 # Updates only NixGuard's active-response programs on a Windows endpoint that already runs the NixGuard Wazuh agent.
 # The setup script builds these once, at install, and re-running it reinstalls (and re-enrolls) the agent; this rebuilds
-# just nixguard-remediate.exe, nixguard-unblock-ip.exe, nixguard-encryption.exe and nixguard-protection.exe with the Python and PyInstaller the setup script installed.
+# just nixguard-remediate.exe, nixguard-unblock-ip.exe, nixguard-encryption.exe and nixguard-protection.exe with the Python and PyInstaller the setup script installed,
+# and installs and applies nixguard-telemetry.ps1.
 # Run in PowerShell as Administrator:
 #   Invoke-WebRequest -Uri https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/update-active-response.ps1 -OutFile update-active-response.ps1
 #   powershell -ExecutionPolicy Bypass -File .\update-active-response.ps1
@@ -29,4 +30,12 @@ try {
     Set-Location -Path $env:TEMP
     Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Host "NixGuard active-response programs are up to date."
+# Endpoint telemetry (read auditing on browser credential stores, SSH keys and AI agent configs; schtasks parents).
+# It restarts the agent only if it changed the agent's Security channel query; the agent keeps its ID.
+$agentDir = Split-Path -Parent (Split-Path -Parent $destDir)
+$telemetryPath = Join-Path $agentDir 'nixguard-telemetry.ps1'
+$telemetryTmp = "$telemetryPath.new"
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/nixguard-telemetry.ps1" -OutFile $telemetryTmp -UseBasicParsing
+Move-Item -Path $telemetryTmp -Destination $telemetryPath -Force
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $telemetryPath -Action apply -RestartIfChanged
+Write-Host "NixGuard active-response programs and endpoint telemetry are up to date."

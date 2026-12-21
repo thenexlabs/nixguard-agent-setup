@@ -416,6 +416,17 @@ if ($syscheckNode) {
 $ossecConf.Save($configPath)
 Write-Host "Directory monitoring configuration added successfully."
 
+# Endpoint telemetry: read auditing on browser credential stores, SSH keys and AI agent MCP configs, and which program
+# ran schtasks.exe (paths and programs only, never file contents). See windows/nixguard-telemetry.ps1.
+try {
+    $telemetryPath = Join-Path $ossecAgentPath "nixguard-telemetry.ps1"
+    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/nixguard-telemetry.ps1" -OutFile $telemetryPath -UseBasicParsing
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $telemetryPath -Action apply
+}
+catch {
+    Write-Warning "Endpoint telemetry was not applied: $($_.Exception.Message)"
+}
+
 ###########################################################################################
 
 # Define the URL of the Python installer

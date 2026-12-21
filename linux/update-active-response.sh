@@ -49,4 +49,19 @@ if [ -f "$SCA_DIR/sca_soc2_linux.yml" ]; then
     fi
     rm -f "$tmp"
 fi
+# Endpoint telemetry (audit watches on browser credential stores, SSH keys and AI agent configs; daily refresh).
+tmp=$(mktemp)
+if curl -fsSL -o "$tmp" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/nixguard-telemetry.sh" && bash -n "$tmp"; then
+    install -m 750 -o root -g root "$tmp" /var/ossec/bin/nixguard-telemetry.sh
+    if out=$(/var/ossec/bin/nixguard-telemetry.sh apply); then
+        echo "$out"
+        # Only when ossec.conf changed (the agent now reads the audit log); the agent keeps its ID.
+        case "$out" in *restart-agent*) systemctl restart wazuh-agent && echo "Restarted wazuh-agent" ;; esac
+    else
+        echo "WARNING: endpoint telemetry was not applied: $out" >&2
+    fi
+else
+    echo "WARNING: could not install the endpoint telemetry script; the scripts above are updated." >&2
+fi
+rm -f "$tmp"
 echo "NixGuard active-response scripts are up to date."

@@ -85,7 +85,7 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
 `nixguard-unblock-ip`, (Linux) `nixguard-harden` and `nixguard-patch`, and (Windows) `nixguard-encryption` and `nixguard-protection` onto an endpoint that is already enrolled, run the update script for its platform (as root or
-Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart.
+Administrator). It replaces only those scripts and applies the [endpoint telemetry](#endpoint-telemetry-credential-reads-and-persistence); the agent keeps its ID, and restarts only when the telemetry changed its config.
 
 | Platform | Command |
 | --- | --- |
@@ -337,6 +337,28 @@ off, for example `private,public`), `firewall_policy` and `other_firewall`; mana
 Checks: `python3 -m unittest discover -s tests -p "test_*.py"` (fake PowerShell; every reason, the exact two change
 commands, that the read script changes nothing, and refused input). Not yet run on a real Windows machine.
 
+### Endpoint telemetry: credential reads and persistence
+
+The setup and update scripts turn on the smallest set of events NixGuard's manager rules need to catch infostealers,
+programs reading AI agent configs, and new persistence. Only paths, attributes and programs are collected, never what
+a file holds.
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| Who read a browser's saved passwords, cookies or card data (Chrome, Chromium, Edge, Brave, Vivaldi `Login Data`, `Cookies`, `Web Data`; Firefox `logins.json`, `key4.db`, `cookies.sqlite`), an SSH private key (`~/.ssh/id_*`), or an AI agent's MCP config (Cursor, Windsurf, VS Code, Claude Desktop, Gemini CLI, Codex) | Linux audit watches (`-p r`) written by `nixguard-telemetry.sh` to `/etc/audit/rules.d/70-nixguard-telemetry.rules`, keys `nixguard_browser_creds`, `nixguard_ssh_keys`, `nixguard_ai_config`; the agent reads `/var/log/audit/audit.log` | A read audit entry (Everyone, ReadData, Success) on those files, set by `nixguard-telemetry.ps1`: event 4663 with the file and the program | Not possible without an Endpoint Security system extension |
+| Which program ran `schtasks.exe`, and the task it created | | Process creation auditing, forwarded for `schtasks.exe` only (4688 with the parent program; command lines stay off), and 4698 (task created, with its command) | |
+| New LaunchAgents and LaunchDaemons, changed MCP configs | | | `mac/config/fim.conf`: file integrity monitoring of `/Library/LaunchAgents`, `/Library/LaunchDaemons`, `/Users/*/Library/LaunchAgents` and the MCP configs, plus the list of plist names every 10 minutes |
+
+- **Refresh:** a daily refresh (Linux `/etc/cron.d/nixguard-telemetry`; Windows scheduled task `NixGuard-Telemetry-Refresh`, also at startup and at every sign-in) watches browser profiles, keys and configs created since. The mac FIM paths use `/Users/*`, expanded at each scan.
+- **Windows agent query:** the agent's Security channel query is changed only while it is Wazuh's stock one (or one this script wrote), and only after Windows accepts the new one. Process creation auditing is turned on only once the agent forwards `schtasks.exe` alone; if it was already on, nothing about it changes. The Security log grows to 192 MB (the CIS Level 1 size) if it is smaller.
+- **Volume (estimated, per endpoint per day):** Linux and Windows workstations 20 to 250 events (mostly the browsers and `ssh` opening their own files, which the manager rules leave out); servers 0 to 20. macOS 144 small lists plus FIM changes.
+- **Not covered:** a `.env` file can be anywhere and neither Linux audit nor Windows auditing takes wildcards; homes outside `/home` and `/root` on Linux; a browser that replaces a file (Firefox `logins.json`, Chrome `Local State`) loses the Windows audit entry until the next refresh (Linux watches follow the name); any file read on macOS.
+- **Remove:** `agent-automatic-remove.sh` and `agent-automatic-remove.ps1` run `nixguard-telemetry … remove`, which takes away the watches, the audit entries, the audit policy it turned on and the refresh.
+
+Checks: `bash tests/linux-telemetry.test.sh`, `bash tests/mac-telemetry.test.sh`,
+`pwsh -NoProfile -File tests/windows-telemetry.test.ps1` (PowerShell 7 on any OS; the audit policy and audit entries
+themselves need Windows and are not run).
+
 ### Verify the agent is running
 
 - Linux: `systemctl status wazuh-agent` (logs: `journalctl -u wazuh-agent`)
@@ -353,6 +375,7 @@ commands, that the read script changes nothing, and refused input). Not yet run 
 | SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | none | `sca_soc2_windows.yml` with `-soc2` |
 | Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe`, `nixguard-protection.exe` |
 | Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
+| Endpoint telemetry ([above](#endpoint-telemetry-credential-reads-and-persistence)) | Audit watches, `/var/ossec/bin/nixguard-telemetry.sh`, daily cron | `mac/config/fim.conf` appended to `ossec.conf` | Read audit entries, audit policy, Security channel query, scheduled task `NixGuard-Telemetry-Refresh` |
 
 **Network:** the agent connects outbound to your NixGuard manager using the standard Wazuh agent ports (1514/TCP for events, 1515/TCP for enrollment; the scripts do not change them). During setup the scripts also make HTTPS requests to `packages.wazuh.com`, `raw.githubusercontent.com` (this repository) and on Windows `python.org` and PyPI. No inbound ports are opened.
 
