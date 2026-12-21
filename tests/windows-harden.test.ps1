@@ -267,6 +267,24 @@ Run apply win-autoplay-off 'ngr-XYZ"},"x":{"'
 Check 'bad run id dropped' '' (Result run)
 Check 'bad run id still runs' applied (Result reason)
 
+# Wazuh's ar_log_json decoder reads only "yyyy/MM/dd HH:mm:ss" with slashes and a Gregorian year. A date format's "/" follows
+# the computer's language, so an English (Canada) Windows wrote 2026-12-21 (found on a real PC, 2026-12-21).
+$culture = [Threading.Thread]::CurrentThread.CurrentCulture
+try {
+    foreach ($name in @('dashes', 'dots', 'thai')) {
+        Reset-Fake
+        $c = [Globalization.CultureInfo]::InvariantCulture.Clone()
+        if ($name -eq 'dashes') { $c.DateTimeFormat.DateSeparator = '-' }
+        if ($name -eq 'dots') { $c.DateTimeFormat.DateSeparator = '.'; $c.DateTimeFormat.TimeSeparator = '.' }
+        if ($name -eq 'thai') { $c = New-Object Globalization.CultureInfo 'th-TH' }
+        [Threading.Thread]::CurrentThread.CurrentCulture = $c
+        Run apply win-autoplay-off
+        $year = [DateTime]::Now.ToString('yyyy', [Globalization.CultureInfo]::InvariantCulture)
+        Check "log lines readable with $name" 0 (@(Get-Content $script:LogFile | Where-Object { $_ -notmatch "^$year/\d\d/\d\d \d\d:\d\d:\d\d (active-response/bin/)?nixguard-harden: " }).Count)
+        Check "result found with $name" applied (Result reason)
+    }
+} finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
+
 # Every reason the script can write is a plain word the app knows how to read.
 $reasons = [regex]::Matches((Get-Content (Join-Path $root 'windows/active-response/nixguard-harden.ps1') -Raw), "(?:Write-NgResult '(?:success|failure)' '|return ')([A-Za-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 foreach ($r in $reasons) { Check "reason $r is a plain word" True ($r -cmatch '^[a-z][a-z-]{0,40}$') }

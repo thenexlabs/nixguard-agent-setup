@@ -112,8 +112,12 @@ function Test-NgSmb1InUse {
 }
 
 # --- Result line, state ---------------------------------------------------------------------------------------------
+# The time every line starts with. The invariant culture, because "/" in a date format means "this computer's date
+# separator": an English (Canada) Windows writes 2026-12-21, which Wazuh's decoder (ar_log_json) does not read, so
+# NixGuard would never see the result.
+function Get-NgStamp { return [DateTime]::Now.ToString('yyyy/MM/dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) }
 function Write-NgLog([string]$Message) {
-    try { [IO.File]::AppendAllText($script:LogFile, ((Get-Date -Format 'yyyy/MM/dd HH:mm:ss') + " nixguard-harden: $Message`r`n")) } catch { }
+    try { [IO.File]::AppendAllText($script:LogFile, ((Get-NgStamp) + " nixguard-harden: $Message`r`n")) } catch { }
 }
 # $script:OpWord, FixWord and RunWord are validated (or empty) before this is called; the reason is a fixed word here.
 function Write-NgResult([string]$Result, [string]$Reason) {
@@ -121,7 +125,7 @@ function Write-NgResult([string]$Result, [string]$Reason) {
     if ($script:OpWord -eq 'undo') { $action = 'unharden'; $command = 'delete' }
     $line = '{"version":1,"command":"' + $command + '","parameters":{"program":"nixguard-harden"},"nixguard":{"action":"' + $action +
         '","target":"' + $script:FixWord + '","run":"' + $script:RunWord + '","result":"' + $Result + '","reason":"' + $Reason + '"}}'
-    try { [IO.File]::AppendAllText($script:LogFile, ((Get-Date -Format 'yyyy/MM/dd HH:mm:ss') + " active-response/bin/nixguard-harden: $line`r`n")) } catch { }
+    try { [IO.File]::AppendAllText($script:LogFile, ((Get-NgStamp) + " active-response/bin/nixguard-harden: $line`r`n")) } catch { }
 }
 
 function Get-NgStateDir([string]$Id) { return (Join-Path -Path $script:StateRoot -ChildPath $Id) }
