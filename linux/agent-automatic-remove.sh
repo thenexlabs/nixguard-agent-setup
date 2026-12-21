@@ -22,6 +22,21 @@ detect_distro_arch() {
 }
 
 
+# An isolated host (nixguard-isolate-host.sh) must be released before its agent goes: afterwards nobody could tell it to.
+# Its own timer would still release it at the end of its time. Says nothing on a host that is not isolated.
+release_if_isolated() {
+    local script
+    for script in /var/lib/nixguard-isolate/nixguard-release-host.sh /var/ossec/active-response/bin/nixguard-release-host.sh; do
+        sudo test -f "$script" || continue
+        if ! sudo bash "$script" --if-isolated; then
+            echo "ERROR: this machine is isolated by NixGuard and could not be released; the agent was not removed." >&2
+            echo "Try: sudo bash $script --local" >&2
+            exit 1
+        fi
+        return 0
+    done
+}
+
 # Function to uninstall Wazuh agent
 uninstall_wazuh_agent() {
     if [ "$distro" == "debian" ] || [ "$distro" == "ubuntu" ] || [ "$distro" == "kali" ]; then
@@ -45,5 +60,6 @@ uninstall_wazuh_agent() {
 }
 
 detect_distro_arch
+release_if_isolated
 uninstall_wazuh_agent
 

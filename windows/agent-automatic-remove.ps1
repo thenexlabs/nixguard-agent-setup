@@ -1,5 +1,20 @@
 # Open PowerShell as an Administrator to run this script
 
+# An isolated machine (nixguard-isolate-host.exe) must be released before its agent goes: afterwards nobody could tell it
+# to. Its own scheduled task would still release it at the end of its time. Says nothing if it is not isolated.
+function Invoke-ReleaseIfIsolated {
+    foreach ($program in @("C:\Program Files\NixGuard\isolate\nixguard-release-host.exe", "C:\Program Files (x86)\ossec-agent\active-response\bin\nixguard-release-host.exe")) {
+        if (-not (Test-Path -LiteralPath $program)) { continue }
+        & $program --if-isolated
+        if ($LASTEXITCODE -ne 0) {
+            throw "This machine is isolated by NixGuard and could not be released; the agent was not removed. Try: & `"$program`" --local"
+        }
+        # A copy that released itself from the scheduled task could not delete its own file.
+        Remove-Item -LiteralPath "C:\Program Files\NixGuard\isolate" -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+}
+
 # --- Final Robust Uninstall Function ---
 function Uninstall-WazuhAgent {
 
@@ -71,5 +86,6 @@ function Uninstall-WazuhAgent {
     }
 }
 
-# --- Run the function ---
-Uninstall-WazuhAgent
+# --- Run the functions ---
+Invoke-ReleaseIfIsolated
+Uninstall-WazuhAgent

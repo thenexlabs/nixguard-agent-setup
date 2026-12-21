@@ -22,6 +22,21 @@ $configPath = $ossecAgentPath + "\\ossec.conf"
 
 # Open PowerShell as an Administrator to run this script
 
+# An isolated machine (nixguard-isolate-host.exe) must be released before its agent goes: afterwards nobody could tell it
+# to. Its own scheduled task would still release it at the end of its time. Says nothing if it is not isolated.
+function Invoke-ReleaseIfIsolated {
+    foreach ($program in @("C:\Program Files\NixGuard\isolate\nixguard-release-host.exe", "C:\Program Files (x86)\ossec-agent\active-response\bin\nixguard-release-host.exe")) {
+        if (-not (Test-Path -LiteralPath $program)) { continue }
+        & $program --if-isolated
+        if ($LASTEXITCODE -ne 0) {
+            throw "This machine is isolated by NixGuard and could not be released; the agent was not removed. Try: & `"$program`" --local"
+        }
+        # A copy that released itself from the scheduled task could not delete its own file.
+        Remove-Item -LiteralPath "C:\Program Files\NixGuard\isolate" -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+}
+
 function Uninstall-WazuhAgent {
 
     Write-Host "--- Starting Wazuh Agent Uninstall Process ---" -ForegroundColor Yellow
@@ -86,6 +101,7 @@ function Uninstall-WazuhAgent {
 }
 
 # --- Run the function ---
+Invoke-ReleaseIfIsolated
 Uninstall-WazuhAgent
 
 # Kill the cached file
@@ -489,6 +505,15 @@ Invoke-WebRequest -Uri $protectionUrl -OutFile $protectionPath -UseBasicParsing
 Invoke-Expression -Command "py -m PyInstaller -F $protectionPath"
 Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-protection.exe") -Destination $destDir -Force
 Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-protection.spec") -ErrorAction SilentlyContinue
+
+# nixguard-isolate-host.exe cuts this machine off the network except for its manager, nixguard-release-host.exe ends it (both run from the NixGuard app)
+foreach ($name in @('nixguard-release-host', 'nixguard-isolate-host')) {
+    $source = Join-Path -Path $env:TEMP -ChildPath "$name.py"
+    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/$name.py" -OutFile $source -UseBasicParsing
+    py -m PyInstaller -F $source
+    Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\$name.exe") -Destination $destDir -Force
+    Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "$name.spec") -ErrorAction SilentlyContinue
+}
 
 # Clean up PyInstaller build directories
 $distDir = Join-Path -Path $env:TEMP -ChildPath "dist"

@@ -58,6 +58,21 @@ FILEVAULT_CONF_URL="${REPO_BASE_URL}/config/filevault.conf"
 
 
 # --- 4. Uninstall Existing Agent (for Idempotency) ---
+# An isolated Mac (nixguard-isolate-host.sh) must be released before its agent goes: afterwards nobody could tell it to.
+# Its own timer would still release it at the end of its time. Says nothing on a Mac that is not isolated.
+release_if_isolated() {
+    local script
+    for script in /var/db/nixguard-isolate/nixguard-release-host.sh /Library/Ossec/active-response/bin/nixguard-release-host.sh; do
+        test -f "$script" || continue
+        if ! bash "$script" --if-isolated; then
+            echo "ERROR: this machine is isolated by NixGuard and could not be released; the agent was not removed." >&2
+            echo "Try: sudo bash $script --local" >&2
+            exit 1
+        fi
+        return 0
+    done
+}
+
 uninstall_wazuh_agent() {
     echo "--- Checking for existing Wazuh Agent installation ---"
     if [ -f "/Library/Ossec/bin/wazuh-control" ]; then
@@ -164,6 +179,18 @@ install_ar_script() {
     chmod 750 "$unblockPath"
     chown root:wazuh "$unblockPath"
 
+    # 4. nixguard-isolate-host.sh cuts this Mac off the network except for its manager, nixguard-release-host.sh ends it
+    # (both run from the NixGuard app)
+    local script
+    for script in nixguard-release-host.sh nixguard-isolate-host.sh; do
+        if curl -fLo "$destDir/$script" "${REPO_BASE_URL}/active-response/$script"; then
+            chmod 750 "$destDir/$script"
+            chown root:wazuh "$destDir/$script"
+        else
+            echo "Warning: could not download $script; NixGuard cannot isolate this Mac until it is installed." >&2
+        fi
+    done
+
     echo "Active Response scripts installed."
 }
 
@@ -231,6 +258,7 @@ trap cleanup_on_failure ERR
 
 echo "Starting NixGuard Agent Setup for macOS..."
 
+release_if_isolated
 uninstall_wazuh_agent
 install_and_register_agent
 configure_ossec_conf
