@@ -84,7 +84,7 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
-`nixguard-unblock-ip`, (Linux) `nixguard-harden` and `nixguard-patch`, and (Windows) `nixguard-encryption` and `nixguard-protection` onto an endpoint that is already enrolled, run the update script for its platform (as root or
+`nixguard-unblock-ip`, `nixguard-harden` (Linux, macOS and Windows), (Linux) `nixguard-patch`, and (Windows) `nixguard-encryption` and `nixguard-protection` onto an endpoint that is already enrolled, run the update script for its platform (as root or
 Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart.
 
 | Platform | Command |
@@ -240,6 +240,50 @@ On Ubuntu, `host-firewall`, `auto-updates`, `shell-timeout` and `sshd-banner` we
 systemctl was a stub, as the container has no systemd): with the firewall on, the SSH server and a web app that were
 listening still answered and a server started afterwards was blocked; undo left `/etc/ufw` byte for byte as before and
 ufw off.
+
+### Endpoint hardening (Windows and macOS)
+
+The same contract as on Linux, for the laptops most small companies run: `windows/active-response/nixguard-harden.ps1`
+(started by `nixguard-harden.exe`, which the setup and update scripts build from `nixguard-harden.py`; the app runs
+`!nixguard-harden.exe`) and `mac/active-response/nixguard-harden.sh` (the app runs `!nixguard-harden.sh`), with
+extra_args `[apply|undo, <fix id>, <run id>]` and the same result line (action `harden` or `unharden`), so manager
+rules 100914-100917 store it unchanged. Every fix checks first and reports `already-compliant` without changing
+anything when the setting is already in place; changes only the values that fail (a stricter value stays); saves what
+it changes the first time (`C:\Program Files (x86)\ossec-agent\nixguard-harden\<fix id>\saved.json`,
+`/Library/Ossec/nixguard-harden/<fix id>/`), so undo puts back exactly what was there; reads its change back; never
+turns a security feature off and never touches user files.
+
+| Fix id | What it changes | CIS checks (Windows 11 Enterprise / macOS 14 ids) |
+| --- | --- | --- |
+| `win-screen-lock` | `InactivityTimeoutSecs` 900: the computer locks after 15 idle minutes | 26025 |
+| `win-account-lockout` | `net accounts`: a local account locks for 15 minutes after 5 wrong passwords in 15 minutes. Refused on a domain controller (it would change the domain's policy) | 26005-26007, SOC 2 3004 |
+| `win-audit-policy` | `auditpol` by subcategory GUID: sign-ins, account and group changes, policy changes, system integrity; and `SCENoApplyLegacyAuditPolicy` 1. Only adds success or failure auditing; never removes any. Not process creation, file shares or object access | 26139, 26141, 26142, 26145-26150, 26155-26157, 26163-26165, 26013, SOC 2 3005 |
+| `win-defender-scanning` | Defender policy: block potentially unwanted apps, scan removable drives and e-mail, compute file hashes. Refused with `other-antivirus` when Defender is passive, `defender-unavailable` when it is not running | 26393, 26400-26402 |
+| `win-autoplay-off` | No AutoPlay and no AutoRun on any drive | 26301-26303 |
+| `win-smb-legacy-off` | SMB1 server off; SMB1 client driver off the way Microsoft documents it (the Workstation service stops depending on `MRxSmb10` first; takes effect at restart); no insecure guest logons. Refused with `legacy-smb-in-use` while an SMB1 connection is open | 26172, 26173, 26195 |
+| `mac-firewall` | Application firewall on, stealth mode on (`socketfilterfw`). Signed apps keep receiving connections; never "block all" | 34007, 34008 |
+| `mac-gatekeeper` | `spctl --master-enable`. Undo on macOS 15 needs a person to confirm in System Settings: it reports `needs-person` and keeps its saved state | 34024 |
+| `mac-auto-updates` | `/Library/Preferences`: check, download and install updates, security responses, App Store app updates. Only keys that fail | 34001-34005 |
+| `mac-guest-off` | `sysadminctl -guestAccount off`, `-smbGuestAccess off`. The Guest home folder is left alone | 34035, 34036 |
+| `mac-login-message` | `LoginwindowText`: "Authorized users only. All activity may be monitored and reported." | 34031 |
+| `mac-filevault` | Report only: `already-compliant` when FileVault is on, otherwise `needs-person` (or `encrypting`). Turning it on asks for a user's password and shows the recovery key, so a person does it | 34025 |
+
+Refusal reasons, all leaving the endpoint unchanged: `managed-by-policy` (Windows: on a domain member, a group policy
+value is already set to something else, so a local change would not last), `managed-by-profile` (macOS: a
+configuration profile owns the setting), `domain-controller`, `other-antivirus`, `defender-unavailable`,
+`legacy-smb-in-use`, `state-unknown` (the current setting could not be read, for example `net accounts` on a non-English
+Windows), `needs-person`, `encrypting`, `not-installed`, `unsupported-os`. `change-failed`: Windows or macOS refused a
+write half way, and what that run changed was put back. `timed-out`: the Windows script did not finish in 150 s.
+
+Left out on purpose: macOS screen lock (since macOS 10.13 only the user or a configuration profile can set "require
+password after sleep"); LSASS protection (CIS asks for the UEFI lock, which a script cannot undo); macOS account
+lockout (`pwpolicy` cannot put back a partial policy exactly); Windows minimum password length (it changes what every
+local user may choose next).
+
+Checks: `pwsh -NoProfile -File tests/windows-harden.test.ps1` (PowerShell 7 on any OS; fakes replace every function
+that reads or changes Windows), `python3 -m unittest tests.test_windows_harden_launcher`, `bash
+tests/mac-harden.test.sh` (fake `defaults`, `socketfilterfw`, `spctl`, `sysadminctl`, `fdesetup`). Applying every fix
+and undoing it must leave the fake system exactly as it was. Not yet run on a real Windows or Mac endpoint.
 
 ### Self-healing security patches (Linux: Debian and Ubuntu)
 
