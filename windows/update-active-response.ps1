@@ -1,7 +1,8 @@
 # Updates only NixGuard's active-response programs on a Windows endpoint that already runs the NixGuard Wazuh agent.
 # The setup script builds these once, at install, and re-running it reinstalls (and re-enrolls) the agent; this rebuilds
 # just nixguard-remediate.exe, nixguard-unblock-ip.exe, nixguard-encryption.exe, nixguard-protection.exe,
-# nixguard-release-host.exe and nixguard-isolate-host.exe with the Python and PyInstaller the setup script installed.
+# nixguard-harden.exe, nixguard-release-host.exe and nixguard-isolate-host.exe with the Python and PyInstaller the setup
+# script installed, and replaces nixguard-harden.ps1 (the script nixguard-harden.exe starts).
 # Run in PowerShell as Administrator:
 #   Invoke-WebRequest -Uri https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/update-active-response.ps1 -OutFile update-active-response.ps1
 #   powershell -ExecutionPolicy Bypass -File .\update-active-response.ps1
@@ -17,7 +18,15 @@ $work = Join-Path -Path $env:TEMP -ChildPath ("nixguard-ar-" + [guid]::NewGuid()
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Set-Location -Path $work
-    foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-release-host', 'nixguard-isolate-host')) {
+    # nixguard-harden.ps1 first, through a temp file, so a failed download never leaves a half-written script.
+    $ps1 = Join-Path -Path $work -ChildPath 'nixguard-harden.ps1'
+    Invoke-WebRequest -Uri "$baseUrl/nixguard-harden.ps1" -OutFile $ps1 -UseBasicParsing
+    $parseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($ps1, [ref]$null, [ref]$parseErrors) | Out-Null
+    if ($parseErrors.Count -gt 0) { throw "nixguard-harden.ps1 did not parse; the installed copy (if any) is unchanged." }
+    Move-Item -Path $ps1 -Destination $destDir -Force
+    Write-Host "Updated $destDir\nixguard-harden.ps1"
+    foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-harden', 'nixguard-release-host', 'nixguard-isolate-host')) {
         $source = Join-Path -Path $work -ChildPath "$name.py"
         Invoke-WebRequest -Uri "$baseUrl/$name.py" -OutFile $source -UseBasicParsing
         py -m PyInstaller -F $source | Out-Null

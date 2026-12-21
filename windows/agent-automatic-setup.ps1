@@ -506,6 +506,16 @@ Invoke-Expression -Command "py -m PyInstaller -F $protectionPath"
 Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-protection.exe") -Destination $destDir -Force
 Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-protection.spec") -ErrorAction SilentlyContinue
 
+# nixguard-harden.exe applies or undoes one NixGuard hardening fix (run from the NixGuard app's Hardening view). The .exe
+# only checks its input and starts nixguard-harden.ps1, which sits next to it and does the work.
+$hardenUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-harden"
+$hardenPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-harden.py"
+Invoke-WebRequest -Uri "$hardenUrl.py" -OutFile $hardenPath -UseBasicParsing
+Invoke-WebRequest -Uri "$hardenUrl.ps1" -OutFile (Join-Path -Path $destDir -ChildPath "nixguard-harden.ps1") -UseBasicParsing
+Invoke-Expression -Command "py -m PyInstaller -F $hardenPath"
+Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-harden.exe") -Destination $destDir -Force
+Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-harden.spec") -ErrorAction SilentlyContinue
+
 # nixguard-isolate-host.exe cuts this machine off the network except for its manager, nixguard-release-host.exe ends it (both run from the NixGuard app)
 foreach ($name in @('nixguard-release-host', 'nixguard-isolate-host')) {
     $source = Join-Path -Path $env:TEMP -ChildPath "$name.py"
