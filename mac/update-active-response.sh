@@ -41,7 +41,7 @@ fi
 # Wazuh's macOS installer writes an ossec.conf that does not read active-responses.log, so the manager, and NixGuard,
 # never heard how a fix on this Mac went. The old file goes back if the agent does not accept the new one.
 CONF="/Library/Ossec/etc/ossec.conf"
-if ! grep -q "<location>/Library/Ossec/logs/active-responses.log</location>" "$CONF"; then
+if [ -s "$CONF" ] && ! grep -q "<location>/Library/Ossec/logs/active-responses.log</location>" "$CONF"; then
     cp -p "$CONF" "$CONF.nixguard-backup"
     printf '%s\n' '<ossec_config>' '  <localfile>' '    <location>/Library/Ossec/logs/active-responses.log</location>' '    <log_format>syslog</log_format>' '  </localfile>' '</ossec_config>' >> "$CONF"
     if /Library/Ossec/bin/wazuh-logcollector -t && /Library/Ossec/bin/wazuh-control restart; then
