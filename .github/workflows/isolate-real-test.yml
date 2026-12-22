@@ -4,7 +4,7 @@ name: Isolate a real machine
 # no secret here. What it checks: tests/real/isolate_real.py.
 on:
   pull_request:
-    paths: ['linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
+    paths: ['linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', 'mac/agent-automatic-setup.sh', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -95,19 +95,19 @@ jobs:
           for f in tests/real/manager.sh manager/nixguard_ar_rules.xml; do vm "cat > /opt/nixguard-test/$(basename "$f")" < "$f"; done
           vm "bash /opt/nixguard-test/manager.sh install $MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml"
           vm 'nohup bash /opt/nixguard-test/manager.sh echo </dev/null >/dev/null 2>&1 & sleep 1'
-      - name: Install the agent customers get, and the two scripts
+      - name: Set up this Mac as a customer does
         run: |
           name="$(tr . - <<< "$MANAGER_IP").nip.io"
           dscacheutil -q host -a name "$name"
-          curl -fsS -o agent.pkg https://packages.wazuh.com/4.x/macos/wazuh-agent-4.7.4-1.intel64.pkg
-          echo "WAZUH_MANAGER='$name' && WAZUH_AGENT_NAME='ci-mac'" > /tmp/wazuh_envs
-          sudo installer -pkg agent.pkg -target /
-          # What the setup script does next: without it no result would reach the manager.
-          sed -n '/^forward_active_responses() {/,/^}/p' mac/agent-automatic-setup.sh > /tmp/forward.sh
-          sudo bash -c '. /tmp/forward.sh; forward_active_responses'
-          for n in release isolate; do sudo install -m 750 -o root -g wazuh "mac/active-response/nixguard-$n-host.sh" /Library/Ossec/active-response/bin/; done
-          echo logcollector.debug=2 | sudo tee -a /Library/Ossec/etc/local_internal_options.conf >/dev/null
-          sudo /Library/Ossec/bin/wazuh-control start
+          # The whole setup script, which downloads the rest from main; then this branch's versions of the two scripts.
+          sudo bash mac/agent-automatic-setup.sh "$name" ci-mac
+          for n in release isolate; do
+            f="nixguard-$n-host.sh"
+            sudo cmp "mac/active-response/$f" "/Library/Ossec/active-response/bin/$f" || echo "$f differs from main"
+            sudo install -m 750 -o root -g wazuh "mac/active-response/$f" /Library/Ossec/active-response/bin/
+          done
+          sudo ls -l /Library/Ossec/active-response/bin/
+          sudo tail -12 /Library/Ossec/etc/ossec.conf
       - name: Isolate and release this machine
         timeout-minutes: 30
         env:
