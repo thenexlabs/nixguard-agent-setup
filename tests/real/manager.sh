@@ -47,6 +47,11 @@ for line in open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors=
         print(alert["rule"]["id"], alert["data"]["nixguard"]["reason"])
 PY
         ;;
+    shared) # <settings as base64>: add them to the shared settings of the default group, as nix-chat does
+        token=$(curl -sk --noproxy '*' -m 20 -u wazuh:wazuh -X POST "$API/security/user/authenticate?raw=true")
+        curl -sfk --noproxy '*' -m 60 -H "Authorization: Bearer $token" "$API/groups/default/files/agent.conf/xml" > /tmp/agent.conf
+        base64 -d <<< "$2" >> /tmp/agent.conf
+        curl -sk --noproxy '*' -m 60 -X PUT -H "Authorization: Bearer $token" -H 'Content-Type: application/xml' --data-binary @/tmp/agent.conf "$API/groups/default/configuration" ;;
     scan) # <agent id>: look at the watched files now
         api PUT "/syscheck?agents_list=$2" ;;
     files) # one "<rule>\t<what happened>\t<path>\t<what changed>" line for every alert about a file
