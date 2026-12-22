@@ -22,7 +22,7 @@ if len(groups) != 2 or len(results) != 1 or len(attacks) != 1:
     results, attacks = results[:1], attacks[:1]
 
 rules = {r.get("id"): r for g in results for r in g.iter("rule")}
-if sorted(rules) != [str(i) for i in range(100910, 100926)]:
+if sorted(rules) != [str(i) for i in range(100910, 100930)]:
     failures.append(f"unexpected result rule ids {sorted(rules)}")
 for rule_id, rule in rules.items():
     level = int(rule.get("level"))

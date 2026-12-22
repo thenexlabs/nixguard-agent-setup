@@ -62,6 +62,21 @@ install_bootstrap_dependencies() {
     fi
 }
 
+# An isolated host (nixguard-isolate-host.sh) must be released before its agent goes: afterwards nobody could tell it to.
+# Its own timer would still release it at the end of its time. Says nothing on a host that is not isolated.
+release_if_isolated() {
+    local script
+    for script in /var/lib/nixguard-isolate/nixguard-release-host.sh /var/ossec/active-response/bin/nixguard-release-host.sh; do
+        sudo test -f "$script" || continue
+        if ! sudo bash "$script" --if-isolated; then
+            echo "ERROR: this machine is isolated by NixGuard and could not be released; the agent was not removed." >&2
+            echo "Try: sudo bash $script --local" >&2
+            exit 1
+        fi
+        return 0
+    done
+}
+
 uninstall_wazuh_agent() {
     echo "Checking for existing Wazuh Agent installations..."
     if systemctl list-units --full --all | grep -Fq 'wazuh-agent'; then
@@ -273,6 +288,16 @@ install_wazuh_agent() {
         sudo chown root:wazuh "$arDir/nixguard-drill.sh"
     fi
 
+    # Cuts this host off the network except for its manager, and releases it again (run from the NixGuard app).
+    local script
+    for script in nixguard-release-host.sh nixguard-isolate-host.sh; do
+        sudo wget -q -O "$arDir/$script" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/$script" || true
+        if [ -f "$arDir/$script" ]; then
+            sudo chmod 750 "$arDir/$script"
+            sudo chown root:wazuh "$arDir/$script"
+        fi
+    done
+
     # STEP 4: SERVICE RESTART & HEALTH CHECK
     sudo systemctl daemon-reload
     sudo systemctl enable wazuh-agent
@@ -288,6 +313,7 @@ install_wazuh_agent() {
 
 # Main Execution
 detect_distro_arch
+release_if_isolated # before the first download, which an isolated host could not make
 install_bootstrap_dependencies
 uninstall_wazuh_agent
 install_wazuh_agent

@@ -1,8 +1,8 @@
 # Updates only NixGuard's active-response programs on a Windows endpoint that already runs the NixGuard Wazuh agent.
 # The setup script builds these once, at install, and re-running it reinstalls (and re-enrolls) the agent; this rebuilds
-# just nixguard-remediate.exe, nixguard-unblock-ip.exe, nixguard-encryption.exe, nixguard-protection.exe and
-# nixguard-harden.exe with the Python and PyInstaller the setup script installed, and replaces nixguard-harden.ps1 (the
-# script nixguard-harden.exe starts).
+# just nixguard-remediate.exe, nixguard-unblock-ip.exe, nixguard-encryption.exe, nixguard-protection.exe,
+# nixguard-harden.exe, nixguard-release-host.exe and nixguard-isolate-host.exe with the Python and PyInstaller the setup
+# script installed, and replaces nixguard-harden.ps1 (the script nixguard-harden.exe starts).
 # Run in PowerShell as Administrator:
 #   Invoke-WebRequest -Uri https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/update-active-response.ps1 -OutFile update-active-response.ps1
 #   powershell -ExecutionPolicy Bypass -File .\update-active-response.ps1
@@ -26,7 +26,7 @@ try {
     if ($parseErrors.Count -gt 0) { throw "nixguard-harden.ps1 did not parse; the installed copy (if any) is unchanged." }
     Move-Item -Path $ps1 -Destination $destDir -Force
     Write-Host "Updated $destDir\nixguard-harden.ps1"
-    foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-harden')) {
+    foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-harden', 'nixguard-release-host', 'nixguard-isolate-host')) {
         $source = Join-Path -Path $work -ChildPath "$name.py"
         Invoke-WebRequest -Uri "$baseUrl/$name.py" -OutFile $source -UseBasicParsing
         py -m PyInstaller -F $source | Out-Null

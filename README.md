@@ -16,7 +16,7 @@ For the variant that enrolls agents into a group label on a shared manager, see 
 - **Clean reinstall**: any existing Wazuh agent is stopped and removed before the new one is installed, so the scripts can be re-run safely.
 - **Tuned file integrity monitoring**: rate-limited, low-priority syscheck scans (12-hour baseline, no scan on start) with noisy paths such as `node_modules`, `.git` and container storage ignored to keep CPU and disk I/O low.
 - **Compliance-driven encryption monitoring**: the NixGuard app adds `--requires-encryption` (Windows: `-requiresEncryption`) to the install command when your compliance standards include SOC 2, NIST SP 800-53, ISO 27001, GDPR, HIPAA, PCI DSS, PIPEDA or CIS Controls, and the script then installs a disk-encryption check (LUKS on Linux, FileVault on macOS, BitLocker on Windows) whose JSON output the agent forwards for compliance reporting. With `--soc2` (`-soc2`) it also installs the NixGuard SOC 2 SCA policy (`sca/`) locally on the endpoint (Linux, macOS and Windows).
-- **Active response for threat detection and remediation**: installs `remove-threat` (quarantine or delete a flagged file) and `nixguard-remediate` (block an IP, restart a service, or upgrade a package) so NixGuard can act on alerts.
+- **Active response for threat detection and remediation**: installs `remove-threat` (quarantine or delete a flagged file) and `nixguard-remediate` (block an IP, restart a service, or upgrade a package) so NixGuard can act on alerts, and `nixguard-isolate-host` / `nixguard-release-host` to cut a hacked machine off the network and let it back on.
 - **Linux audit support**: installs and enables `auditd`.
 
 ## Updating the Windows encryption check
@@ -84,7 +84,7 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
-`nixguard-unblock-ip`, `nixguard-harden` (Linux, macOS and Windows), (Linux) `nixguard-patch`, and (Windows) `nixguard-encryption` and `nixguard-protection` onto an endpoint that is already enrolled, run the update script for its platform (as root or
+`nixguard-unblock-ip`, `nixguard-harden` (Linux, macOS and Windows), (Linux) `nixguard-patch`, (Windows) `nixguard-encryption` and `nixguard-protection`, and `nixguard-isolate-host` and `nixguard-release-host` onto an endpoint that is already enrolled, run the update script for its platform (as root or
 Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart. On Linux and macOS it also refreshes the SOC 2
 checks where setup installed them (`--soc2`); the agent loads those at its next restart.
 
@@ -148,6 +148,79 @@ Checks (no firewall is touched; fakes stand in for iptables, firewall-cmd, pfctl
 `python3 -m unittest discover -s tests -p "test_*.py"`, `python3 tests/manager-rules.test.py` (manager rule levels),
 `python3 tests/sca-macos-engine.test.py` (needs docker: the macOS SOC 2 policy in a real Wazuh manager, with fake macOS
 commands).
+
+### Isolate a host
+
+`nixguard-isolate-host` cuts a hacked machine off the network but keeps it talking to its own Wazuh manager, so NixGuard
+can still look at it and let it go. `nixguard-release-host` ends that. Both report one result line like the scripts
+above, with action `isolate-host` or `release-host`; manager rules 100926 / 100927 (isolate, success / failure) and
+100928 / 100929 (release) store it. The setup scripts install both; an enrolled endpoint gets them by running
+`update-active-response`. No `<command>` block is needed on the manager.
+
+| Command | Arguments |
+|---|---|
+| `!nixguard-isolate-host.sh` / `.exe` | `[allow, run, minutes]`: 1 to 8 manager IPv4 / IPv6 addresses joined by commas; `ngr-` and 20 hex; 60 to 10080 minutes (left out: 1440). Isolation always has an end |
+| `!nixguard-release-host.sh` / `.exe` | `[run]` |
+
+**What still works while isolated:** loopback, TCP to the manager's ports 1514 and 1515, DHCP renewal, IPv6 neighbour
+discovery and "packet too big" errors. Nothing else, in or out; connections that were already open are cut too, and the
+manager cannot open a new connection to the machine.
+
+**Release a machine by hand**, as root or Administrator on the machine itself:
+
+| OS | Command |
+|---|---|
+| Linux | `sudo bash /var/ossec/active-response/bin/nixguard-release-host.sh --local` (agent folder gone: `/var/lib/nixguard-isolate/nixguard-release-host.sh`) |
+| macOS | `sudo bash /Library/Ossec/active-response/bin/nixguard-release-host.sh --local` (agent folder gone: `/var/db/nixguard-isolate/nixguard-release-host.sh`) |
+| Windows | `& "C:\Program Files (x86)\ossec-agent\active-response\bin\nixguard-release-host.exe" --local` (agent folder gone: `C:\Program Files\NixGuard\isolate\nixguard-release-host.exe`) |
+
+How it decides:
+
+- **It refuses, with nothing changed,** when an argument is malformed, the agent is not connected to an address in
+  `allow` on port 1514, the machine is itself a manager, or the firewall is not one it can use. After adding its rules it
+  opens a new connection to the manager, and takes everything back at once if that fails.
+- **DNS is blocked**, because it is an easy way to carry data out. If the agent is set up with a manager name, that name
+  is pinned in the hosts file until release. The price: if the manager's address changes meanwhile, the machine is out of
+  reach until its time is up.
+- **It releases itself.** Before any rule goes in, a systemd timer (Linux, every minute), LaunchDaemon
+  `com.nixguard.isolate` (macOS, every minute) or scheduled task `NixGuard Isolate` (Windows, every 5 minutes) starts
+  running a copy of the release script kept outside the agent's folder. It releases when the time is up (by the clock or
+  by time awake, whichever comes first), when isolating died half way, and when the saved state is damaged; it puts the
+  rules back if something flushed them.
+- **Isolation survives a reboot**, or an attacker could end it with one. macOS has a short gap at boot until the
+  LaunchDaemon runs.
+- **Isolating again** never shortens the time and keeps the first saved state. If it fails, the old isolation stays.
+- **Setup and removal release first**, and stop if they cannot.
+
+What it adds, all removed on release: Linux, nftables table `inet nixguard_isolate`, or without nftables the iptables
+chains `NIXGUARD-ISOLATE`, `-OUT` and `-FWD` (systemd is required); macOS, pf anchor `nixguard/isolate` and the one line
+that refers to it; Windows, block rules in the firewall group `NixGuard Isolate`. On Windows a block rule beats every
+allow rule, group policy included, so no other rule or default is changed; a firewall profile that was off is on
+meanwhile. It refuses there if a policy ignores local rules or another firewall product is in charge.
+
+Limits: an attacker who is root or Administrator can undo it. Virtual machines bridged to the network, macvlan
+containers, WSL2 and Hyper-V guests have their own way out. A machine that reaches its manager only through a VPN or a
+proxy cannot be isolated (it rolls back). Where the iptables fallback is used with iptables-nft, empty built-in
+chains (policy accept) that did not exist before can stay behind after a release; they do nothing. Windows allow rules set to "override block rules" (IPsec) still pass. On Linux,
+isolating changes `/etc/systemd/system`, so rule 100935 may fire for NixGuard's own timer.
+
+Checks: `bash tests/linux-isolate.test.sh`, `bash tests/mac-isolate.test.sh` (fakes; on a machine with bash 3.2 in front
+of `PATH` it tests with the version macOS has) and `python3 -m unittest discover -s tests -p "test_*.py"` (fakes; with
+`pwsh` on `PATH` it also runs the generated PowerShell against stub cmdlets). `sudo bash tests/linux-isolate-netns.test.sh`
+isolates a real Linux network namespace with real nftables and iptables, and never touches the machine's own firewall;
+it skips itself without root, `ip` and `nft`.
+
+On real machines, each with a real Wazuh agent and a real manager that sends the commands through its API, as the app
+does (`.github/workflows/isolate-real-test.yml`, on GitHub's own machines, free for this public repository):
+
+- `tests/real/isolate_real.py` isolates and releases the Mac or Windows machine it runs on: what passes and what does
+  not, both ways; an old connection is cut; a restarted agent finds its manager; isolating again; the timer puts removed
+  rules back and ends the isolation; hosts file, firewall and timer are as before afterwards. Only for a throwaway machine.
+- `bash tests/real/linux-restart.sh` (Docker) restarts a Linux machine while isolated, takes its manager away and deletes
+  its agent: it stays isolated, and still releases itself at the end.
+
+**Not tried:** a restart of a real Mac or Windows machine while isolated, Windows 10 and 11 (the test runs Windows Server
+2025), a Mac with Apple silicon, Wi-Fi and VPNs, and machines managed by a company profile or group policy.
 
 ### Endpoint hardening (Linux)
 
@@ -409,7 +482,7 @@ commands, that the read script changes nothing, and refused input). Not yet run 
 | Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
 | Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM; it reports a change at once and an unchanged result once a day, and reads Windows Home's Device encryption through WMI |
 | SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | `sca_soc2_macos.yml` with `--soc2` | `sca_soc2_windows.yml` with `-soc2` |
-| Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe`, `nixguard-protection.exe` |
+| Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh`, `nixguard-isolate-host.sh`, `nixguard-release-host.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-isolate-host.sh`, `nixguard-release-host.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe`, `nixguard-protection.exe`, `nixguard-isolate-host.exe`, `nixguard-release-host.exe` |
 | Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
 
 **Network:** the agent connects outbound to your NixGuard manager using the standard Wazuh agent ports (1514/TCP for events, 1515/TCP for enrollment; the scripts do not change them). During setup the scripts also make HTTPS requests to `packages.wazuh.com`, `raw.githubusercontent.com` (this repository) and on Windows `python.org` and PyPI. No inbound ports are opened.
