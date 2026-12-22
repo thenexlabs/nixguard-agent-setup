@@ -15,7 +15,7 @@ For the variant that enrolls agents into a group label on a shared manager, see 
 - **Cross-platform endpoint security agent**: Linux (Debian, Ubuntu, Kali, CentOS, RHEL, Fedora), macOS (Intel and Apple silicon) and Windows.
 - **Clean reinstall**: any existing Wazuh agent is stopped and removed before the new one is installed, so the scripts can be re-run safely.
 - **Tuned file integrity monitoring**: rate-limited, low-priority syscheck scans (12-hour baseline, no scan on start) with noisy paths such as `node_modules`, `.git` and container storage ignored to keep CPU and disk I/O low.
-- **Compliance-driven encryption monitoring**: the NixGuard app adds `--requires-encryption` (Windows: `-requiresEncryption`) to the install command when your compliance standards include SOC 2, NIST SP 800-53, ISO 27001, GDPR, HIPAA, PCI DSS, PIPEDA or CIS Controls, and the script then installs a disk-encryption check (LUKS on Linux, FileVault on macOS, BitLocker on Windows) whose JSON output the agent forwards for compliance reporting. With `--soc2` (`-soc2`) it also installs the NixGuard SOC 2 SCA policy (`sca/`) locally on Linux and Windows.
+- **Compliance-driven encryption monitoring**: the NixGuard app adds `--requires-encryption` (Windows: `-requiresEncryption`) to the install command when your compliance standards include SOC 2, NIST SP 800-53, ISO 27001, GDPR, HIPAA, PCI DSS, PIPEDA or CIS Controls, and the script then installs a disk-encryption check (LUKS on Linux, FileVault on macOS, BitLocker on Windows) whose JSON output the agent forwards for compliance reporting. With `--soc2` (`-soc2`) it also installs the NixGuard SOC 2 SCA policy (`sca/`) locally on the endpoint (Linux, macOS and Windows).
 - **Active response for threat detection and remediation**: installs `remove-threat` (quarantine or delete a flagged file) and `nixguard-remediate` (block an IP, restart a service, or upgrade a package) so NixGuard can act on alerts, and `nixguard-isolate-host` / `nixguard-release-host` to cut a hacked machine off the network and let it back on.
 - **Linux audit support**: installs and enables `auditd`.
 
@@ -56,7 +56,7 @@ sudo bash agent-automatic-setup.sh <manager_address> <agent_name> [--requires-en
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/mac/agent-automatic-setup.sh
-sudo bash agent-automatic-setup.sh <manager_address> <agent_name> [--requires-encryption]
+sudo bash agent-automatic-setup.sh <manager_address> <agent_name> [--requires-encryption] [--soc2]
 ```
 
 ### Windows (PowerShell as Administrator)
@@ -85,13 +85,25 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
 `nixguard-unblock-ip`, `nixguard-harden` (Linux, macOS and Windows), (Linux) `nixguard-patch`, (Windows) `nixguard-encryption` and `nixguard-protection`, and `nixguard-isolate-host` and `nixguard-release-host` onto an endpoint that is already enrolled, run the update script for its platform (as root or
-Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart.
+Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart. On Linux and macOS it also refreshes the SOC 2
+checks where setup installed them (`--soc2`); the agent loads those at its next restart.
 
 | Platform | Command |
 | --- | --- |
 | Linux | `curl -fsSLO https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/update-active-response.sh && sudo bash update-active-response.sh` |
 | macOS | `curl -fsSLO https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/mac/update-active-response.sh && sudo bash update-active-response.sh` |
 | Windows | `Invoke-WebRequest -Uri https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/update-active-response.ps1 -OutFile update-active-response.ps1; powershell -ExecutionPolicy Bypass -File .\update-active-response.ps1` |
+
+### SOC 2 checks on macOS
+
+`sca/sca_soc2_macos.yml` (policy `nixguard_soc2_macos_v1`, checks 4001-4014) reads, and never changes: FileVault, the
+firewall, Gatekeeper, System Integrity Protection, automatic updates and security responses, the screen lock, automatic
+login, the guest account, Remote Login, Screen Sharing, Remote Apple Events, the clock, and whether this macOS still
+gets security updates. Values set by a configuration profile (MDM) count, and a setting nobody touched counts as the
+default macOS uses. A setting that cannot be read never passes. The screen lock belongs to the person signed in, so with
+nobody signed in and no profile it is "not applicable". A Mac set up before 2026-12-21 has no SOC 2 checks: put the file
+in `/Library/Ossec/ruleset/sca/` (owner `root:wazuh`, mode 640) and restart the agent. Tested with recorded macOS output in real Wazuh
+4.7.5, 4.9.2 and 4.14.1 managers (`tests/sca-macos-engine.test.py`), not yet on a real Mac.
 
 ### IP block results and unblock
 
@@ -133,7 +145,9 @@ script, so an endpoint that does not have it does nothing when asked to unblock.
 
 Checks (no firewall is touched; fakes stand in for iptables, firewall-cmd, pfctl and netsh):
 `bash tests/linux-active-response.test.sh`, `bash tests/mac-active-response.test.sh`,
-`python3 -m unittest discover -s tests -p "test_*.py"`, `python3 tests/manager-rules.test.py` (manager rule levels).
+`python3 -m unittest discover -s tests -p "test_*.py"`, `python3 tests/manager-rules.test.py` (manager rule levels),
+`python3 tests/sca-macos-engine.test.py` (needs docker: the macOS SOC 2 policy in a real Wazuh manager, with fake macOS
+commands).
 
 ### Isolate a host
 
@@ -455,7 +469,7 @@ commands, that the read script changes nothing, and refused input). Not yet run 
 | Wazuh agent | 4.9.1 (`.deb` / `.rpm`), service `wazuh-agent` | 4.7.4 (`.pkg`), installed under `/Library/Ossec` | 4.9.1 (`.msi`), service `WazuhSvc` |
 | Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
 | Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM; it reports a change at once and an unchanged result once a day, and reads Windows Home's Device encryption through WMI |
-| SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | none | `sca_soc2_windows.yml` with `-soc2` |
+| SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | `sca_soc2_macos.yml` with `--soc2` | `sca_soc2_windows.yml` with `-soc2` |
 | Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh`, `nixguard-isolate-host.sh`, `nixguard-release-host.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-isolate-host.sh`, `nixguard-release-host.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe`, `nixguard-protection.exe`, `nixguard-isolate-host.exe`, `nixguard-release-host.exe` |
 | Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
 

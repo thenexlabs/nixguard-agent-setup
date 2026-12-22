@@ -1,0 +1,212 @@
+#
+# NixGuard SOC 2 Readiness Assessment Policy for macOS
+#
+# Version: 1.0 (2026-12-21)
+#
+# Read-only checks for macOS 13 and later, on Intel and Apple silicon. Wazuh runs a command without a shell and as root, so
+# a test with more than one step is one sh -c "..." that prints a word only when the Mac is set up well: anything that
+# cannot be read prints no word and does not pass. PATH is set because Wazuh passes on whatever PATH it was started with.
+# Output formats come from Wazuh's CIS policies for macOS (ruleset/sca/darwin), NIST's macOS Security Compliance Project
+# (mSCP, usnistgov/macos_security) and Apple's payload reference (apple/device-management).
+#
+
+policy:
+  id: "nixguard_soc2_macos_v1"
+  file: "sca_soc2_macos.yml"
+  name: "NixGuard - SOC 2 Readiness Assessment for macOS"
+  description: "Checks macOS configurations against key technical controls for SOC 2 compliance."
+  references:
+    - https://www.aicpa.org/soc4soctrustservices
+
+requirements:
+  title: "The computer runs macOS"
+  description: "These checks only mean something on a Mac."
+  condition: "all"
+  rules:
+    # OS_Regex's \s is a space only; sw_vers prints tabs.
+    - 'c:/usr/bin/sw_vers -> r:^ProductName:\t*\s*macOS'
+
+checks:
+  - id: 4001
+    title: "FileVault disk encryption is on"
+    description: "FileVault encrypts everything on the Mac's internal disk."
+    rationale: "A lost or stolen Mac must not give up customer data. Without FileVault, someone holding the Mac can get to the files on it."
+    remediation: "Open System Settings > Privacy & Security > FileVault and click Turn On. Save the recovery key somewhere other than this Mac, such as the company password manager."
+    compliance:
+      - tsc: ["CC6.1", "CC6.7"]
+    rules:
+      # "FileVault is On." or "FileVault is Off.", as Wazuh's CIS policies (35024) and mSCP read it.
+      - 'c:/usr/bin/fdesetup status -> r:^FileVault is On'
+    condition: "all"
+
+  - id: 4002
+    title: "The macOS firewall is on"
+    description: "The built-in application firewall decides which apps may accept connections from the network."
+    rationale: "Laptops join networks the company does not control. The firewall stops other devices there from reaching apps on the Mac."
+    remediation: "Open System Settings > Network > Firewall and turn it on. You do not need to block all incoming connections."
+    compliance:
+      - tsc: ["CC6.1", "CC6.6"]
+    rules:
+      # State = 0 is off, 1 is on, 2 is on and blocking all incoming connections. The second rule is a configuration
+      # profile (MDM) that turns it on.
+      - 'c:/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate -> r:State = 1|State = 2'
+      - 'c:/usr/bin/defaults read "/Library/Managed Preferences/com.apple.security.firewall" EnableFirewall -> r:^1$|^true$'
+    condition: "any"
+
+  - id: 4003
+    title: "Gatekeeper is on"
+    description: "Gatekeeper lets apps open only when they come from the App Store or a developer Apple has identified, and checks them for known malware."
+    rationale: "Most Mac malware arrives as a download that someone opens. Gatekeeper blocks it before it runs."
+    remediation: "Open System Settings > Privacy & Security and, under 'Allow applications from', choose 'App Store & Known Developers'. Or run 'sudo spctl --global-enable' in Terminal."
+    compliance:
+      - tsc: ["CC6.8"]
+    rules:
+      # "assessments enabled" or "assessments disabled".
+      - 'c:/usr/sbin/spctl --status -> r:^assessments enabled'
+    condition: "all"
+
+  - id: 4004
+    title: "System Integrity Protection is on"
+    description: "System Integrity Protection (SIP) stops every program, even one running as an administrator, from changing macOS itself."
+    rationale: "With SIP off, malware can hide inside the operating system and switch off security tools."
+    remediation: "Shut the Mac down and start it in Recovery (Apple silicon: hold the power button; Intel: hold Command-R). Open Utilities > Terminal, run 'csrutil enable' and restart."
+    compliance:
+      - tsc: ["CC6.8", "CC7.1"]
+    rules:
+      # A partly disabled SIP says "unknown (Custom Configuration)" or "enabled (Custom Configuration)", so the line must end
+      # after "enabled.".
+      - 'c:/usr/bin/csrutil status -> r:^System Integrity Protection status: enabled.$'
+    condition: "all"
+
+  - id: 4005
+    title: "macOS checks for and downloads updates automatically"
+    description: "The Mac looks for new macOS updates and downloads them without anyone asking."
+    rationale: "Attackers use flaws that Apple has already fixed. A Mac that never looks for updates stays open to them."
+    remediation: "Open System Settings > General > Software Update, click the (i) next to Automatic Updates and turn on 'Check for updates' and 'Download new updates when available'."
+    compliance:
+      - tsc: ["CC7.1", "CC8.1"]
+    rules:
+      # A configuration profile's value wins over the local one. Not set means on: Apple's payload reference gives true as the
+      # default of all four keys used here and in 4006. Only "does not exist" counts as not set; any other error fails.
+      # Declarative Device Management, which replaces the profile keys from macOS 26, wins over both: 1 is on (as mSCP
+      # reads it). Apple documents no other value, so any other is "not applicable" (exit 127, see 4007), never passed.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; d=$(plutil -extract SUCorePersistedStatePolicyFields.SUCoreDDMDeclarationGlobalSettings.automaticallyDownload raw -o - /var/db/softwareupdate/SoftwareUpdateDDMStatePersistence.plist 2>/dev/null) && case $d in 1|true) echo updates-on; exit 0;; \"\") ;; *) exit 127;; esac; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; for k in AutomaticCheckEnabled AutomaticDownload; do g com.apple.SoftwareUpdate $k; case $v in 1|true|unset) ;; *) exit 1;; esac; done; echo updates-on" -> r:^updates-on$'
+    condition: "all"
+
+  - id: 4006
+    title: "Security responses and system files install automatically"
+    description: "Apple's urgent security fixes and its malware definitions install as soon as they are released."
+    rationale: "These small updates fix flaws that are being attacked now, and most need no restart. Waiting for someone to install them leaves a gap."
+    remediation: "Open System Settings > General > Software Update, click the (i) next to Automatic Updates and turn on 'Install Security Responses and system files' (the wording varies a little between macOS versions)."
+    compliance:
+      - tsc: ["CC7.1", "CC8.1"]
+    rules:
+      # Read the same way as 4005.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; d=$(plutil -extract SUCorePersistedStatePolicyFields.SUCoreDDMDeclarationGlobalSettings.automaticallyInstallSystemAndSecurityUpdates raw -o - /var/db/softwareupdate/SoftwareUpdateDDMStatePersistence.plist 2>/dev/null) && case $d in 1|true) echo security-updates-on; exit 0;; \"\") ;; *) exit 127;; esac; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; for k in ConfigDataInstall CriticalUpdateInstall; do g com.apple.SoftwareUpdate $k; case $v in 1|true|unset) ;; *) exit 1;; esac; done; echo security-updates-on" -> r:^security-updates-on$'
+    condition: "all"
+
+  - id: 4007
+    title: "The screen locks and asks for a password"
+    description: "The Mac asks for a password at most 5 minutes after the screen saver starts or the display turns off. This reads the setting of the person signed in; with nobody signed in and no company profile the check is 'not applicable'."
+    rationale: "An unlocked Mac left on a desk or in a cafe gives anyone passing by the signed-in person's access."
+    remediation: "Open System Settings > Lock Screen and set 'Require password after screen saver begins or display is turned off' to Immediately (5 minutes at most). Each person who uses the Mac sets this for themselves."
+    compliance:
+      - tsc: ["CC6.1"]
+    rules:
+      # A profile (computer or user) that sets askForPassword and a readable delay of up to 300 seconds passes. Otherwise it is a
+      # per-user setting that root cannot read for itself, so sysadminctl runs as the console user: "screenLock delay is
+      # immediate", "screenLock delay is 300 seconds" or "screenLock is off". Exit 127 is how a command tells Wazuh "could not
+      # run" (wm_exec.c): nobody signed in, or an answer this does not know, is "not applicable", never passed.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; u=$(stat -f %Su /dev/console); for d in \"/Library/Managed Preferences\" \"/Library/Managed Preferences/$u\"; do p=$(defaults read \"$d/com.apple.screensaver\" askForPassword 2>/dev/null); s=$(defaults read \"$d/com.apple.screensaver\" askForPasswordDelay 2>/dev/null); case $p in 1|true) [ \"${s:-999}\" -le 300 ] && echo lock-on && exit 0;; esac; done; case $u in \"\"|root|_*) exit 127;; esac; o=$(launchctl asuser $(id -u \"$u\") sudo -n -u \"$u\" sysadminctl -screenLock status 2>&1); case $o in *\"screenLock is off\"*) echo lock-off;; *\"screenLock delay is immediate\"*) echo lock-on;; *\"screenLock delay is \"[0-9]*) s=${o##*screenLock delay is }; [ \"${s%%[!0-9]*}\" -le 300 ] && echo lock-on || echo lock-late;; *) exit 127;; esac" -> r:^lock-on$'
+    condition: "all"
+
+  - id: 4008
+    title: "Automatic login is off"
+    description: "The Mac asks for a password when it starts, instead of signing someone in by itself."
+    rationale: "With automatic login, anyone who restarts the Mac is signed in as its owner."
+    remediation: "Open System Settings > Users & Groups and set 'Automatically log in as' to Off. Turning FileVault on also turns automatic login off."
+    compliance:
+      - tsc: ["CC6.1", "CC6.2"]
+    rules:
+      # macOS keeps the account name in autoLoginUser, and the key is absent when automatic login is off. A profile can turn it
+      # off as well (DisableAutoLoginClient).
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; g com.apple.loginwindow com.apple.login.mcx.DisableAutoLoginClient; case $v in 1|true) echo autologin-off; exit 0;; esac; g com.apple.loginwindow autoLoginUser; [ \"$v\" = unset ] && echo autologin-off" -> r:^autologin-off$'
+    condition: "all"
+
+  - id: 4009
+    title: "The guest account is off"
+    description: "Nobody can use the Mac without an account of their own."
+    rationale: "SOC 2 expects every action to be traceable to a person. A guest has no password and no name."
+    remediation: "Open System Settings > Users & Groups, click the (i) next to Guest User and turn off 'Allow guests to log in to this computer'."
+    compliance:
+      - tsc: ["CC6.1", "CC6.2"]
+    rules:
+      # A profile's EnableGuestAccount wins over its DisableGuestAccount (Apple's payload reference). Then GuestEnabled, the
+      # value System Settings and the CIS fix write. When that was never set, sysadminctl says what macOS does.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; g com.apple.MCX EnableGuestAccount; case $v in 1|true) exit 1;; esac; g com.apple.MCX DisableGuestAccount; case $v in 1|true) echo guest-off; exit 0;; esac; g com.apple.loginwindow GuestEnabled; case $v in 0|false) echo guest-off;; unset) sysadminctl -guestAccount status 2>&1 | grep -qi \"guest account disabled\" && echo guest-off;; esac" -> r:^guest-off$'
+    condition: "all"
+
+  - id: 4010
+    title: "Remote Login (SSH) is off or limited to chosen people"
+    description: "Nobody can open a command line on this Mac over the network, or only the people and groups picked in System Settings can."
+    rationale: "Remote Login open to every account lets one weak password on the Mac become a way in from the network."
+    remediation: "Open System Settings > General > Sharing and turn Remote Login off. If you need it, click the (i) next to it and choose 'Only these users'."
+    compliance:
+      - tsc: ["CC6.1", "CC6.6"]
+    rules:
+      # systemsetup needs Full Disk Access for this, so launchctl is read, as mSCP does: off means the service is not loaded and
+      # not enabled (macOS 12 and earlier print false for enabled). When it is on, 'Only these users' keeps the group
+      # com.apple.access_ssh; 'All users' renames it to com.apple.access_ssh-disabled.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; d=$(launchctl print-disabled system 2>/dev/null) || exit 1; case $d in *\"=>\"*) ;; *) exit 1;; esac; if launchctl print system/com.openssh.sshd >/dev/null 2>&1 || echo \"$d\" | grep -Eq ''\"com.openssh.sshd\" => (enabled|false)''; then dscl . -read /Groups/com.apple.access_ssh RecordName >/dev/null 2>&1 && echo ssh-limited; else echo ssh-off; fi" -> r:^ssh-off$|^ssh-limited$'
+    condition: "all"
+
+  - id: 4011
+    title: "Screen Sharing is off or limited to chosen people"
+    description: "Nobody can see or control this Mac's screen over the network, or only the people and groups picked in System Settings can."
+    rationale: "Screen Sharing gives full control of the Mac to whoever gets in."
+    remediation: "Open System Settings > General > Sharing and turn Screen Sharing off. If you need it, click the (i) next to it and choose 'Only these users'."
+    compliance:
+      - tsc: ["CC6.1", "CC6.6"]
+    rules:
+      # Read like 4010, with the group com.apple.access_screensharing.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; d=$(launchctl print-disabled system 2>/dev/null) || exit 1; case $d in *\"=>\"*) ;; *) exit 1;; esac; if launchctl print system/com.apple.screensharing >/dev/null 2>&1 || echo \"$d\" | grep -Eq ''\"com.apple.screensharing\" => (enabled|false)''; then dscl . -read /Groups/com.apple.access_screensharing RecordName >/dev/null 2>&1 && echo screen-sharing-limited; else echo screen-sharing-off; fi" -> r:^screen-sharing-off$|^screen-sharing-limited$'
+    condition: "all"
+
+  - id: 4012
+    title: "Remote Apple Events are off"
+    description: "Programs on other computers cannot send commands to apps on this Mac."
+    rationale: "Almost no company uses Remote Apple Events, so leaving them on only adds a way in."
+    remediation: "Open System Settings > General > Sharing and turn off Remote Apple Events (called Remote Application Scripting in newer macOS versions)."
+    compliance:
+      - tsc: ["CC6.1", "CC6.6"]
+    rules:
+      # Read like 4010, but it has to be off.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; d=$(launchctl print-disabled system 2>/dev/null) || exit 1; case $d in *\"=>\"*) ;; *) exit 1;; esac; if launchctl print system/com.apple.AEServer >/dev/null 2>&1 || echo \"$d\" | grep -Eq ''\"com.apple.AEServer\" => (enabled|false)''; then exit 1; else echo apple-events-off; fi" -> r:^apple-events-off$'
+    condition: "all"
+
+  - id: 4013
+    title: "The clock is set automatically"
+    description: "The Mac takes its time from a time server."
+    rationale: "Logs from different computers can only be put in order during an investigation when their clocks agree."
+    remediation: "Open System Settings > General > Date & Time and turn on 'Set time and date automatically'."
+    compliance:
+      - tsc: ["CC7.2"]
+    rules:
+      # "Network Time: On" or "Network Time: Off". The second rule is the profile key mSCP uses.
+      - 'c:/usr/sbin/systemsetup -getusingnetworktime -> r:^Network Time:\s*\t*On'
+      - 'c:/usr/bin/defaults read "/Library/Managed Preferences/com.apple.timed" TMAutomaticTimeOnlyEnabled -> r:^1$|^true$'
+    condition: "any"
+
+  - id: 4014
+    title: "This version of macOS still gets security updates"
+    description: "The Mac runs one of the three newest macOS releases, the ones Apple publishes security updates for. In December 2026 those are macOS 27, 26 and 15."
+    rationale: "An older macOS keeps every flaw found after Apple stopped updating it, and nothing else on this list can make up for that."
+    remediation: "Open System Settings > General > Software Update and upgrade to the newest macOS offered. If none is offered, the Mac is too old for a supported version: plan to replace it."
+    compliance:
+      - tsc: ["CC7.1", "CC8.1"]
+    rules:
+      # Apple publishes no end dates, but ships a release each September and updates the newest three, so the oldest one allowed
+      # is worked out from the date and nobody has to edit this file every year. The new release counts from November, which
+      # leaves time to upgrade. Version numbers went from 15 straight to 26, so 15 and earlier count as 10 more.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; m=$(sw_vers -productVersion); m=${m%%.*}; case $m in \"\"|*[!0-9]*) exit 1;; esac; [ $m -le 16 ] && m=$((m+10)); n=$(($(date +%y)-1)); [ $(date +%m) -ge 11 ] || n=$((n-1)); [ $m -ge $n ] && echo macos-supported" -> r:^macos-supported$'
+    condition: "all"

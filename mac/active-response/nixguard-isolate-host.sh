@@ -48,8 +48,7 @@ refuse() { # <reason> <log text>: nothing was changed
     log_msg "Refused: $2"; emit_result failure "$1"; exit 1
 }
 roll_back() { # <reason> <log text>
-    log_msg "Error: $2 Rolling back."
-    APPLYING=0
+    log_msg "Error: $2 Rolling back." # APPLYING stays 1: stopped in here, on_exit rolls back again and says how that went
     if bash "$RELEASE" --rollback; then emit_result failure "$1"
     else log_msg "Error: the roll back failed; the timer keeps trying."; emit_result failure rollback_failed; fi
     exit 1
@@ -57,7 +56,11 @@ roll_back() { # <reason> <log text>
 # shellcheck disable=SC2329 # called by the trap
 on_exit() {
     [ "$EMITTED" = 1 ] && return
-    [ "$APPLYING" = 1 ] && bash "$RELEASE" --rollback
+    if [ "$APPLYING" = 1 ] && ! bash "$RELEASE" --rollback; then
+        log_msg "Error: stopped half way, and the roll back failed; the timer keeps trying."
+        emit_result failure rollback_failed
+        return
+    fi
     emit_result failure error
 }
 trap on_exit EXIT

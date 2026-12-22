@@ -55,6 +55,7 @@ if [ "$1" = bash ]; then
   echo "connect $5" >> "$F/calls"
   [ -e "$F/unreachable" ] && exit 1
   [ -s "$F/table" ] || exit 0
+  [ -e "$F/term" ] && kill -TERM "$PPID"
   [ ! -e "$F/unreachable-isolated" ] && grep -q "daddr { .*$5.* } tcp dport" "$F/table"; exit
 fi
 exec "$@"
@@ -164,6 +165,9 @@ new_host; : > "$F/timer-fails"; ar "$ISOLATE" "$MGR" "$RUN" 60; refused schedule
 new_host; : > "$F/load-fails"; ar "$ISOLATE" "$MGR" "$RUN" 60; refused rules_failed
 new_host; : > "$F/unreachable-isolated"; : > "$F/stuck"; ar "$ISOLATE" "$MGR" "$RUN" 60; check "roll back failed" "isolate-host failure rollback_failed" "$(said)"
 rm "$F/stuck"; mode --tick; check "the timer finishes it" "release-host success released" "$(said)"; as_before "roll back finished by the timer"
+new_host; : > "$F/term"; ar "$ISOLATE" "$MGR" "$RUN" 60; check "stopped half way" "isolate-host failure error 1" "$(said) $(lines | wc -l)"; as_before "stopped half way"
+new_host; : > "$F/term"; : > "$F/stuck"; ar "$ISOLATE" "$MGR" "$RUN" 60; check "stopped half way, roll back failed" "isolate-host failure rollback_failed 1" "$(said) $(lines | wc -l)"
+rm "$F/stuck"; mode --tick; check "stopped half way: the timer finishes it" "release-host success released" "$(said)"; as_before "stopped half way, finished by the timer"
 new_host; ar "$ISOLATE" "$MGR" "$RUN" 60; cp "$F/table" "$F/table1"; WAS=$(cat "$DB/expires_at"); : > "$F/unreachable-isolated"
 sleep 1; ar "$ISOLATE" "$MGR,$MGR6" "$RUN" 120; check "again, unreachable" "isolate-host failure manager_unreachable" "$(said)"
 check "again, unreachable: old rules" "$(cat "$F/table1")" "$(cat "$F/table")"; check "again, unreachable: old end, still isolated" "$WAS isolated" "$(cat "$DB/expires_at") $(cat "$DB/phase")"

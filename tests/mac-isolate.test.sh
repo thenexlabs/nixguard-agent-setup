@@ -61,6 +61,7 @@ cat > "$BIN/nc" <<'FAKE'
 # The manager answers, unless the rules in place would stop it or the test says so.
 echo "nc $*" >> "$F/calls"
 [ -e "$F/unreachable" ] && exit 1
+[ -s "$F/anchor" ] && [ -e "$F/term" ] && kill -TERM "$PPID"
 if [ -s "$F/anchor" ]; then [ ! -e "$F/unreachable-isolated" ] && grep -q "^pass out quick .* to $4 port" "$F/anchor"; else exit 0; fi
 FAKE
 cat > "$BIN/dscacheutil" <<'FAKE'
@@ -171,6 +172,9 @@ new_mac; mkdir "$F/alone"; cp "$ISOLATE" "$F/alone/"; ar "$F/alone/nixguard-isol
 
 # --- Rolled back ---
 new_mac; : > "$F/unreachable-isolated"; ar "$ISOLATE" "$MGR" "$RUN" 60; refused manager_unreachable
+new_mac; : > "$F/term"; ar "$ISOLATE" "$MGR" "$RUN" 60; check "stopped half way" "isolate-host failure error 1" "$(said) $(lines | wc -l | tr -d ' ')"; as_before "stopped half way"
+new_mac; : > "$F/term"; : > "$F/stuck"; ar "$ISOLATE" "$MGR" "$RUN" 60; check "stopped half way, roll back failed" "isolate-host failure rollback_failed 1" "$(said) $(lines | wc -l | tr -d ' ')"
+rm "$F/stuck"; mode --tick; check "stopped half way: the daemon finishes it" "release-host success released" "$(said)"; as_before "stopped half way, finished by the daemon"
 new_mac; : > "$F/launchd-fails"; ar "$ISOLATE" "$MGR" "$RUN" 60; refused schedule_failed; check "no rule was loaded" 0 "$(grep -cE -- '-R -f -' "$F/calls")"
 new_mac; : > "$F/main-fails"; ar "$ISOLATE" "$MGR" "$RUN" 60; refused rules_failed
 # A failed "isolate again" keeps the first isolation, with its rules and its end.
