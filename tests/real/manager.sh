@@ -72,7 +72,7 @@ for n, line in enumerate(open("/var/ossec/logs/alerts/alerts.json", encoding="ut
     try: a = json.loads(line)
     except ValueError: a = {"rule": {"level": 0, "id": "?", "description": "unreadable"}}
     s = a.get("syscheck", {})
-    print(json.dumps({"l": a["rule"]["level"], "r": a["rule"]["id"], "d": a["rule"]["description"], "g": a.get("agent", {}).get("id"), "e": s.get("event"), "p": s.get("path"), "a": ",".join(s.get("changed_attributes", []))}))
+    print(json.dumps({"l": a["rule"]["level"], "r": a["rule"]["id"], "d": a["rule"]["description"], "g": a.get("agent", {}).get("id"), "t": a.get("data", {}).get("title") or a.get("full_log", "")[:200], "f": a.get("data", {}).get("file"), "loc": a.get("location"), "e": s.get("event"), "p": s.get("path"), "a": ",".join(s.get("changed_attributes", []))}))
 PY
         ;;
     bundle) tar -czf /opt/nixguard-test/logs.tgz -C /var/ossec/logs alerts/alerts.json archives/archives.json ;;

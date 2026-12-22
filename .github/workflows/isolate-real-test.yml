@@ -24,6 +24,7 @@ jobs:
       - name: Set up as a customer does
         run: |
           sed "s#/nixguard-agent-setup/main\([/\"]\)#/nixguard-agent-setup/$HEAD\1#" linux/agent-automatic-setup.sh > /tmp/setup.sh
+          for d in /opt /usr/share /usr/local /home/runner /etc; do echo "$d world-writable, owned by root: $(sudo find $d -xdev -user root -perm -0002 -type f 2>/dev/null | wc -l)"; done
           sudo bash /tmp/setup.sh "$MANAGER_IP" ci-linux --requires-encryption --soc2 | tail -15
       - name: Measure
         env: { NIXGUARD_TEST_VM: '["docker","exec","-i","mgr","bash","-s"]' }

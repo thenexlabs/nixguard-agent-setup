@@ -32,6 +32,11 @@ def report(title):
             parts = r["p"].replace("\\", "/").split("/")
             paths[(r["e"], "/".join(parts[:6]))] += 1
     for (e, p), n in paths.most_common(40): print(f"       {n:6} {e:9} {p}")
+    root = [r for r in rows if r["r"] == "510"]
+    for (t, f), n in collections.Counter((r["t"].split("'")[0][:90] if r.get("f") is None else r["t"][:90], "/".join((r.get("f") or "").split("/")[:4])) for r in root).most_common(25): print(f"  rootcheck {n:6} {t} | {f}")
+    print("       repeated:", len(root) - len({(r["t"], r.get("f")) for r in root}))
+    for r in rows:
+        if r.get("e") in ("modified", "deleted"): print(f"       {r['e']} {r['p']} [{r['a']}] rule {r['r']}")
     attrs = collections.Counter(r["a"] for r in rows if r.get("e") == "modified")
     print("       changed:", attrs.most_common(8), flush=True)
 def look():
