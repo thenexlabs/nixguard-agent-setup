@@ -4,7 +4,7 @@
 #   setup-offline.sh <linux|mac> <the agent's folder>
 set -u
 os=$1 root=$2 failed=0
-sed "s#/nixguard-agent-setup/main\([/"]\)#/nixguard-agent-setup/${HEAD:-main}\1#" "$os/agent-automatic-setup.sh" > /tmp/setup.sh
+sed "s#/nixguard-agent-setup/main\([/\"]\)#/nixguard-agent-setup/${HEAD:-main}\1#" "$os/agent-automatic-setup.sh" > /tmp/setup.sh
 check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; failed=1; fi; }
 # shellcheck disable=SC2024
 setup() { sudo bash /tmp/setup.sh 127.0.0.1 ci-setup --requires-encryption --soc2 > setup.log 2>&1; code=$?; echo "--- exit $code"; tail -25 setup.log; }
