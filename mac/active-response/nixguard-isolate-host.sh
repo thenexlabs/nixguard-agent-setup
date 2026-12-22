@@ -18,7 +18,8 @@
 # - start the LaunchDaemon that releases - pin the name - load the rules - connect to the manager - and if that fails,
 # take it all back at once.
 #
-# Works with the bash 3.2 that macOS has. Tests: tests/mac-isolate.test.sh (a fake pfctl; not run on a real Mac yet).
+# Works with the bash 3.2 that macOS has. Tests: tests/mac-isolate.test.sh (a fake pfctl) and
+# tests/real/isolate_real.py (a real Mac).
 set -u
 
 R="${NIXGUARD_ISOLATE_ROOT:-}" # tests only

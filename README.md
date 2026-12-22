@@ -208,7 +208,19 @@ Checks: `bash tests/linux-isolate.test.sh`, `bash tests/mac-isolate.test.sh` (fa
 of `PATH` it tests with the version macOS has) and `python3 -m unittest discover -s tests -p "test_*.py"` (fakes; with
 `pwsh` on `PATH` it also runs the generated PowerShell against stub cmdlets). `sudo bash tests/linux-isolate-netns.test.sh`
 isolates a real Linux network namespace with real nftables and iptables, and never touches the machine's own firewall;
-it skips itself without root, `ip` and `nft`. **Not yet run on a real Mac or a real Windows machine.**
+it skips itself without root, `ip` and `nft`.
+
+On real machines, each with a real Wazuh agent and a real manager that sends the commands through its API, as the app
+does (`.github/workflows/isolate-real-test.yml`, on GitHub's own machines, free for this public repository):
+
+- `tests/real/isolate_real.py` isolates and releases the Mac or Windows machine it runs on: what passes and what does
+  not, both ways; an old connection is cut; a restarted agent finds its manager; isolating again; the timer puts removed
+  rules back and ends the isolation; hosts file, firewall and timer are as before afterwards. Only for a throwaway machine.
+- `bash tests/real/linux-restart.sh` (Docker) restarts a Linux machine while isolated, takes its manager away and deletes
+  its agent: it stays isolated, and still releases itself at the end.
+
+**Not tried:** a restart of a real Mac or Windows machine while isolated, Windows 10 and 11 (the test runs Windows Server
+2025), a Mac with Apple silicon, Wi-Fi and VPNs, and machines managed by a company profile or group policy.
 
 ### Endpoint hardening (Linux)
 

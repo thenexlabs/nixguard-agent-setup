@@ -14,7 +14,7 @@
 # rules back that something removed, and releases if nixguard-isolate-host died half way or the state is damaged.
 # Windows keeps firewall rules over a restart, so isolation survives one.
 #
-# Tests: tests/test_windows_isolate.py (fakes; not run on a real Windows machine yet).
+# Tests: tests/test_windows_isolate.py (fakes) and tests/real/isolate_real.py (a real Windows machine).
 import json
 import ntpath
 import os

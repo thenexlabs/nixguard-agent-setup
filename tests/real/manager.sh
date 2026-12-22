@@ -8,15 +8,15 @@ API=https://127.0.0.1:55000
 
 api() { # <method> <path> [body]
     local token
-    token=$(curl -sk -m 20 -u wazuh:wazuh -X POST "$API/security/user/authenticate?raw=true")
-    curl -sk -m 60 -X "$1" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' ${3:+-d "$3"} "$API$2"
+    token=$(curl -sk --noproxy '*' -m 20 -u wazuh:wazuh -X POST "$API/security/user/authenticate?raw=true")
+    curl -sk --noproxy '*' -m 60 -X "$1" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' ${3:+-d "$3"} "$API$2"
 }
 
 case "$1" in
     install)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y -qq curl lsb-release python3 >/dev/null
+        apt-get install -y -qq curl lsb-release python3 adduser >/dev/null
         curl -fsS -o /tmp/manager.deb "https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-manager/wazuh-manager_$2-1_amd64.deb"
         dpkg -i /tmp/manager.deb >/dev/null
         # Not part of this test, and it downloads a large database.

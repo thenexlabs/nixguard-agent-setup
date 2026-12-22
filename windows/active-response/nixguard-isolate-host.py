@@ -23,7 +23,7 @@
 # state - create the scheduled task that releases - pin the name - add the rules - connect to the manager - and if that
 # fails, take it all back at once.
 #
-# Tests: tests/test_windows_isolate.py (fakes; not run on a real Windows machine yet).
+# Tests: tests/test_windows_isolate.py (fakes) and tests/real/isolate_real.py (a real Windows machine).
 import ipaddress
 import json
 import ntpath

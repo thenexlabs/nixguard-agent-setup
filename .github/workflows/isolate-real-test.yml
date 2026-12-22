@@ -1,10 +1,10 @@
-name: Isolate a real Mac and Windows machine
+name: Isolate a real machine
 # Cuts GitHub's own throwaway machines (free for this public repository) off the network and brings them back, with a real
 # Wazuh agent on the machine and a real Wazuh manager in a Linux VM on it. No NixGuard server is contacted, and there is
 # no secret here. What it checks: tests/real/isolate_real.py.
 on:
   pull_request:
-    paths: ['mac/active-response/nixguard-*-host.sh', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
+    paths: ['linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,6 +13,13 @@ env:
   LIMA_VERSION: 2.3.1
   LIMA_SHA256: 56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf
 jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restart while isolated, manager gone, agent deleted
+        run: bash tests/real/linux-restart.sh
   windows:
     runs-on: windows-2025
     timeout-minutes: 45
