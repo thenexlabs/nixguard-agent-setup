@@ -1,12 +1,39 @@
-name: Probe
-# Throwaway: what may a background program see on a Mac? Never merged.
-on: { push: { branches: ['claude/project-thread-2oy5mo-probe'] } }
+name: probe
+on: { push: { branches: [claude/project-thread-2oy5mo-probe] } }
 permissions: { contents: read }
 jobs:
   probe:
-    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-14, macos-26] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-26, macos-15] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - run: bash probe.sh
+      - run: |
+          curl -fsSL https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/claude/project-thread-2oy5mo-mac-watch/mac/agent-automatic-setup.sh | sed 's#/nixguard-agent-setup/main/#/nixguard-agent-setup/claude/project-thread-2oy5mo-mac-watch/#' > /tmp/s.sh
+          mkdir -p ~/.claude ~/Downloads; echo x > ~/.claude/settings.json; echo x > ~/Downloads/a.pkg
+          stat -f '%N ino=%i dev=%d mtime=%m size=%z' ~/.claude/settings.json ~/Downloads/a.pkg /bin/bash /bin/cat /etc/hosts
+          sudo bash /tmp/s.sh 127.0.0.1 probe > /tmp/setup.log 2>&1 || tail -20 /tmp/setup.log
+          echo 'syscheck.debug=2' | sudo tee -a /Library/Ossec/etc/local_internal_options.conf >/dev/null
+          sudo sed -i '' 's#<frequency>43200</frequency>#<frequency>60</frequency>#' /Library/Ossec/etc/ossec.conf
+          sudo grep -n "frequency\|scan_on_start\|<syscheck>\|check_all" /Library/Ossec/etc/ossec.conf
+          log=/Library/Ossec/logs/ossec.log
+          sudo launchctl kickstart -k system/com.wazuh.agent || true
+          sleep 330
+          sudo grep -c 'scan ended' $log
+          sudo grep "scan started\|scan ended\|baseline" $log | tail -20
+          sudo cat $log | python3 -c '
+          import sys, re, json, collections
+          n = collections.Counter(); shown = collections.Counter()
+          for line in sys.stdin:
+              i = line.find("{\"type\":\"event\"")
+              if i < 0: continue
+              try: d = json.JSONDecoder().raw_decode(line[i:])[0]["data"]
+              except Exception as e: print("?", e, line[:300]); continue
+              key = (d["type"], tuple(d.get("changed_attributes", [])), line[11:16])
+              n[key] += 1
+              if shown[key] < 4:
+                  shown[key] += 1
+                  print(line[:19], d["type"], d["path"], d.get("changed_attributes"), json.dumps(d.get("old_attributes")), json.dumps(d["attributes"])[:500])
+          for k, v in sorted(n.items(), key=str): print(v, k)
+          '
+          stat -f '%N ino=%i dev=%d mtime=%m size=%z' ~/.claude/settings.json ~/Downloads/a.pkg /bin/bash /bin/cat /etc/hosts
+          sudo grep -v "Ignor\|event" $log | tail -30 | cut -c1-300
