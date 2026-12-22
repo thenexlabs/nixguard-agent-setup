@@ -7,7 +7,7 @@ from the manager's alerts. No NixGuard server is contacted.
 
     python3 tests/real/isolate_real.py <manager's IP address> <agent name>
 
-NIXGUARD_TEST_VM is the command that runs a shell line as root in the VM, as a JSON list.
+NIXGUARD_TEST_VM is the command, as a JSON list, that starts a root shell in the VM which reads its commands from stdin.
 """
 import json
 import os
@@ -61,7 +61,7 @@ def powershell(script):
 
 
 def vm(line):
-    return sh([*VM, line])
+    return sh(VM, input=line.encode() + b"\n") # not as an argument: wsl and ssh each have their own quoting
 
 
 def manager(*words):
