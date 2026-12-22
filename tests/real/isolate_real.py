@@ -171,7 +171,7 @@ def drop_rules():
     """What an attacker, or another program that manages the firewall, could do."""
     if WINDOWS:
         return powershell("Get-NetFirewallRule -Group 'NixGuard Isolate' | Remove-NetFirewallRule")
-    return root("pfctl", "-F", "all") + root("pfctl", "-f", "/etc/pf.conf")
+    return root("pfctl", "-a", "nixguard/isolate", "-F", "rules") + root("pfctl", "-f", "/etc/pf.conf")
 
 
 def set_expired():
@@ -243,6 +243,8 @@ def main():
     run, alert = send(agent, "nixguard-isolate-host", MANAGER, None, "60")
     if check("isolate a second time", alert == "100926 isolated", alert):
         drop_rules()
+        if not WINDOWS: # reloading pf.conf changed the main rules too, and a release must not undo that
+            before_firewall = firewall()
         check("without the rules the network is open", wait(20, lambda: tcp(*OUTSIDE[0])))
         started = time.time()
         check("the timer puts the rules back by itself", wait(TICK + 90, lambda: not tcp(*OUTSIDE[0]) and not tcp(*OUTSIDE[1])), f"{time.time() - started:.0f} s")

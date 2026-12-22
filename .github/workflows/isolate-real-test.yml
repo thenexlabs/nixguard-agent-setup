@@ -100,8 +100,9 @@ jobs:
       - name: Isolate and release this machine
         timeout-minutes: 30
         env:
-          NIXGUARD_TEST_VM: '["limactl","shell","--workdir","/","vm","sudo","bash","-s"]'
-        run: python3 tests/real/isolate_real.py "$MANAGER_IP" ci-mac
+          # As root, because macOS keeps other programs away from the local network. Lima itself refuses to run as root.
+          NIXGUARD_TEST_VM: '["sudo","-u","runner","-H","/Users/runner/lima/bin/limactl","shell","--workdir","/","vm","sudo","bash","-s"]'
+        run: sudo --preserve-env=NIXGUARD_TEST_VM python3 tests/real/isolate_real.py "$MANAGER_IP" ci-mac
       - name: The agent's log
         if: always()
-        run: tail -40 ~/.lima/vm/*.log || true; sudo tail -40 /Library/Ossec/logs/ossec.log
+        run: sudo tail -40 /Library/Ossec/logs/ossec.log
