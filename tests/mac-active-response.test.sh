@@ -65,5 +65,13 @@ for bad in '203x0x113x70' '203.0.113.7; pfctl -d' '$(id)' '203.0.113.256' '' '20
 done
 check "refusals changed nothing" 1 "$(grep -cx 'block drop quick inet from 203.0.113.70 to any' "$FAKE_STATE/rules")"
 
+# The setup script makes the agent forward active-responses.log, once, in a config that Wazuh's installer wrote without it.
+CONF="$WORK/ossec.conf"
+FORWARD=$(sed -n '/^forward_active_responses() {/,/^}/p' "$ROOT/mac/agent-automatic-setup.sh" | sed "s|/Library/Ossec/etc/ossec.conf|$CONF|")
+printf '%s\n' '<ossec_config>' '  <active-response><disabled>no</disabled></active-response>' '</ossec_config>' > "$CONF"
+bash -c "$FORWARD; forward_active_responses; forward_active_responses" >/dev/null
+check "results log forwarded, once" 1 "$(grep -c '<location>/Library/Ossec/logs/active-responses.log</location>' "$CONF")"
+check "config still well formed" ok "$( { echo '<x>'; cat "$CONF"; echo '</x>'; } | python3 -c 'import sys, xml.dom.minidom as m; m.parseString(sys.stdin.read()); print("ok")')"
+
 echo "mac active response: $PASSES passed, $FAILS failed"
 [ "$FAILS" = "0" ]

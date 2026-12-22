@@ -1,7 +1,8 @@
 #!/bin/bash
 # Updates only NixGuard's active-response scripts on a Mac that already runs the NixGuard Wazuh agent.
 # The setup script downloads these scripts once, at install, and re-running it reinstalls (and re-enrolls) the agent;
-# this replaces just the scripts, so the agent keeps its ID and history. No agent restart is needed.
+# this replaces just the scripts, so the agent keeps its ID and history. The agent restarts once, only if it did not
+# report the results of the scripts to the manager yet.
 # Run: curl -fsSLO https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/mac/update-active-response.sh
 #      sudo bash update-active-response.sh
 set -eu
@@ -36,5 +37,21 @@ if [ -f "$SCA_DIR/sca_soc2_macos.yml" ]; then
         echo "WARNING: could not update the SOC 2 checks; the scripts above are updated." >&2
     fi
     rm -f "$tmp"
+fi
+# Wazuh's macOS installer writes an ossec.conf that does not read active-responses.log, so the manager, and NixGuard,
+# never heard how a fix on this Mac went. The old file goes back if the agent does not accept the new one.
+CONF="/Library/Ossec/etc/ossec.conf"
+if [ -s "$CONF" ] && ! grep -q "<location>/Library/Ossec/logs/active-responses.log</location>" "$CONF"; then
+    cp -p "$CONF" "$CONF.nixguard-backup"
+    printf '%s\n' '<ossec_config>' '  <localfile>' '    <location>/Library/Ossec/logs/active-responses.log</location>' '    <log_format>syslog</log_format>' '  </localfile>' '</ossec_config>' >> "$CONF"
+    if /Library/Ossec/bin/wazuh-logcollector -t && /Library/Ossec/bin/wazuh-control restart; then
+        rm -f "$CONF.nixguard-backup"
+        echo "The agent now reports the result of every fix to the manager."
+    else
+        cat "$CONF.nixguard-backup" > "$CONF"; rm -f "$CONF.nixguard-backup"
+        /Library/Ossec/bin/wazuh-control restart || true
+        echo "ERROR: the agent did not accept the new configuration; it is as it was. The scripts are updated." >&2
+        exit 1
+    fi
 fi
 echo "NixGuard active-response scripts are up to date."

@@ -175,6 +175,16 @@ install_ar_script() {
     echo "Active Response scripts installed."
 }
 
+# Wazuh's macOS installer writes an ossec.conf that does not read active-responses.log (its Linux and Windows ones do),
+# so without this the manager, and NixGuard, never hear how a fix on this Mac went.
+forward_active_responses() {
+    local ossecConfPath="/Library/Ossec/etc/ossec.conf"
+    if ! grep -q "<location>/Library/Ossec/logs/active-responses.log</location>" "$ossecConfPath"; then
+        printf '%s\n' '<ossec_config>' '  <localfile>' '    <location>/Library/Ossec/logs/active-responses.log</location>' '    <log_format>syslog</log_format>' '  </localfile>' '</ossec_config>' >> "$ossecConfPath"
+    fi
+    echo "Agent reports the result of every fix to the manager."
+}
+
 # --- 8. Install and Schedule FileVault Encryption Monitoring ---
 install_filevault_monitoring() {
     echo "--- Installing and scheduling FileVault encryption monitoring ---"
@@ -262,6 +272,7 @@ install_and_register_agent
 configure_ossec_conf
 optimize_syscheck_performance
 install_ar_script
+forward_active_responses
 
 # --- Intelligent Feature Deployment ---
 

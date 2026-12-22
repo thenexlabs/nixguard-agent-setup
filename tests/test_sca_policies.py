@@ -521,6 +521,32 @@ class MacosSoc2Install(unittest.TestCase):
         self.assertIn("WARNING: could not update the SOC 2 checks", self.update())
         self.assertEqual(self.policy.read_text(), "policy:\n")
 
+    def test_update_makes_an_enrolled_mac_report_its_results(self):
+        self.curl("exit 22")
+        conf, location = self.ossec / "etc/ossec.conf", "<location>" + str(self.ossec) + "/logs/active-responses.log</location>"
+        conf.parent.mkdir()
+        before = "<ossec_config>\n  <client/>\n</ossec_config>\n"
+        conf.write_text(before)
+        (self.ossec / "bin").mkdir()
+
+        def agent(logcollector):
+            for name, body in (("wazuh-logcollector", logcollector), ("wazuh-control", 'echo "control $1" >> "$CALLS"')):
+                (self.ossec / "bin" / name).write_text(f"#!/bin/bash\n{body}\n")
+                (self.ossec / "bin" / name).chmod(0o755)
+
+        agent("exit 1") # the agent refuses the new configuration: the old one goes back
+        done = self.run_script((MAC / "update-active-response.sh").read_text())
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("it is as it was", done.stdout)
+        self.assertEqual(conf.read_text(), before)
+        agent("exit 0")
+        self.update()
+        self.update()
+        self.assertEqual(conf.read_text().count(location), 1)
+        self.assertTrue(conf.read_text().startswith(before))
+        self.assertEqual(self.calls().count("control restart"), 2) # once to go back, once for the change, none after that
+        self.assertEqual([f.name for f in conf.parent.iterdir()], ["ossec.conf"])
+
 
 if __name__ == "__main__":
     unittest.main()
