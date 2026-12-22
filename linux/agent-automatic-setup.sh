@@ -290,7 +290,7 @@ install_wazuh_agent() {
     # Cuts this host off the network except for its manager, and releases it again (run from the NixGuard app).
     local script
     for script in nixguard-release-host.sh nixguard-isolate-host.sh; do
-        fetch "$base/linux/active-response/$script" "$arDir/$script" 750 "isolating this machine when it is hacked" || true
+        fetch "$base/linux/active-response/$script" "$arDir/$script" 750 "isolating this machine when it is hacked, and ending that" || true
     done
 
     # STEP 4: SERVICE RESTART & HEALTH CHECK
