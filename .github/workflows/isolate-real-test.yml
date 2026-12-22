@@ -74,11 +74,11 @@ jobs:
         run: Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.log' -Tail 40
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - name: Start a Wazuh manager in a Linux VM (Lima)
-        timeout-minutes: 25
+        timeout-minutes: 50 # 15 on a good day; the VM is slow on GitHub's Intel Macs
         run: |
           # The release itself: Homebrew has no ready-made packages for Intel Macs any more and would compile it.
           curl -fsSL -o lima.tgz "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Darwin-x86_64.tar.gz"
