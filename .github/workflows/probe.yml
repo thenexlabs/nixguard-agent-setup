@@ -15,25 +15,33 @@ jobs:
           echo 'syscheck.debug=2' | sudo tee -a /Library/Ossec/etc/local_internal_options.conf >/dev/null
           sudo sed -i '' 's#<frequency>43200</frequency>#<frequency>60</frequency>#' /Library/Ossec/etc/ossec.conf
           sudo grep -n "frequency\|scan_on_start\|<syscheck>\|check_all" /Library/Ossec/etc/ossec.conf
-          log=/Library/Ossec/logs/ossec.log
-          sudo launchctl kickstart -k system/com.wazuh.agent || true
-          sleep 330
-          sudo grep -c 'scan ended' $log
-          sudo grep "scan started\|scan ended\|baseline" $log | tail -20
-          sudo cat $log | python3 -c '
-          import sys, re, json, collections
-          n = collections.Counter(); shown = collections.Counter()
-          for line in sys.stdin:
-              i = line.find("{\"type\":\"event\"")
-              if i < 0: continue
-              try: d = json.JSONDecoder().raw_decode(line[i:])[0]["data"]
-              except Exception as e: print("?", e, line[:300]); continue
-              key = (d["type"], tuple(d.get("changed_attributes", [])), line[11:16])
-              n[key] += 1
-              if shown[key] < 4:
-                  shown[key] += 1
-                  print(line[:19], d["type"], d["path"], d.get("changed_attributes"), json.dumps(d.get("old_attributes")), json.dumps(d["attributes"])[:500])
-          for k, v in sorted(n.items(), key=str): print(v, k)
-          '
-          stat -f '%N ino=%i dev=%d mtime=%m size=%z' ~/.claude/settings.json ~/Downloads/a.pkg /bin/bash /bin/cat /etc/hosts
-          sudo grep -v "Ignor\|event" $log | tail -30 | cut -c1-300
+          sudo python3 - <<'PY'
+          import socket, os, subprocess, time, json, collections, grp, pwd
+          R = "/Library/Ossec"
+          subprocess.run([R + "/bin/wazuh-control", "stop"]); subprocess.run(["launchctl", "bootout", "system/com.wazuh.agent"]); time.sleep(4)
+          subprocess.run([R + "/bin/wazuh-control", "stop"])
+          conf = open(R + "/etc/ossec.conf").read()
+          for variant in ("as it is", "no inode"):
+              c = conf if variant == "as it is" else conf.replace("<directories ", '<directories check_inode="no" ').replace("<directories>", '<directories check_inode="no">')
+              open(R + "/etc/ossec.conf", "w").write(c)
+              q = R + "/queue/sockets/queue"
+              if os.path.exists(q): os.remove(q)
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20); s.bind(q); os.chmod(q, 0o660); os.chown(q, pwd.getpwnam("wazuh").pw_uid, grp.getgrnam("wazuh").gr_gid)
+              p = subprocess.Popen([R + "/bin/wazuh-syscheckd", "-f"], stdout=open("/tmp/sys.log", "w"), stderr=subprocess.STDOUT)
+              n, shown, t0 = collections.Counter(), collections.Counter(), time.time(); kinds = collections.Counter()
+              s.settimeout(2)
+              while time.time() - t0 < 230:
+                  try: m = s.recv(65536).decode("utf-8", "replace")
+                  except socket.timeout: continue
+                  i = m.find("{")
+                  try: d = json.loads(m[i:])
+                  except Exception: kinds[m[:60]] += 1; continue
+                  kinds[d.get("type")] += 1
+                  if d.get("type") != "event": continue
+                  d = d["data"]; key = (d["type"], tuple(d.get("changed_attributes") or []), int((time.time() - t0) // 60)); n[key] += 1
+                  if shown[key] < 3: shown[key] += 1; print(d["type"], d["path"], d.get("changed_attributes"), "OLD", json.dumps(d.get("old_attributes")), "NEW", json.dumps(d.get("attributes")))
+              p.terminate(); p.wait(); s.close()
+              print("=====", variant, dict(kinds)); [print(v, k) for k, v in n.items()]
+              print(subprocess.run("grep -v Ignore /tmp/sys.log | tail -15", shell=True, capture_output=True, text=True).stdout)
+          PY
+          stat -f '%N ino=%i dev=%d mtime=%m size=%z' ~/.claude/settings.json ~/Downloads/a.pkg /bin/bash
