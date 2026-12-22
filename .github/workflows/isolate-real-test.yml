@@ -10,6 +10,8 @@ permissions:
   contents: read
 env:
   MANAGER_VERSION: 4.9.2
+  LIMA_VERSION: 2.3.1
+  LIMA_SHA256: 56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf
 jobs:
   windows:
     runs-on: windows-2025
@@ -68,24 +70,24 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Get Colima
-        timeout-minutes: 10
+      - name: Start a Wazuh manager in a Linux VM (Lima)
+        timeout-minutes: 15
         run: |
-          sysctl kern.hv_support machdep.cpu.brand_string hw.memsize; sw_vers
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install colima
-      - name: Start a Wazuh manager in a Linux VM (Colima)
-        timeout-minutes: 12
-        run: |
-          colima start --verbose --runtime none --vm-type vz --network-address --cpu 3 --memory 6
-          colima list
-          ip=$(colima list --json | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["address"])')
+          # The release itself: Homebrew has no ready-made packages for Intel Macs any more and would compile it.
+          curl -fsSL -o lima.tgz "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Darwin-x86_64.tar.gz"
+          echo "$LIMA_SHA256  lima.tgz" | shasum -a 256 -c -
+          mkdir -p "$HOME/lima" && tar -xzf lima.tgz -C "$HOME/lima"
+          echo "$HOME/lima/bin" >> "$GITHUB_PATH"; export PATH="$HOME/lima/bin:$PATH"
+          # vzNAT: the VM gets an address of its own that this Mac reaches over a network interface, not over loopback.
+          limactl start --tty=false --name=vm --vm-type=vz --network=vzNAT --cpus=3 --memory=6 --mount-none template:ubuntu-24.04
+          vm() { limactl shell --workdir / vm sudo bash -c "$1"; }
+          vm 'ip -4 -br addr'
+          ip=$(limactl shell --workdir / vm ip -4 -br addr show lima0 | awk '{ sub("/.*", "", $3); print $3 }')
           echo "MANAGER_IP=$ip" >> "$GITHUB_ENV"
-          vm() { colima ssh -- sudo bash -c "$1"; }
           vm 'mkdir -p /opt/nixguard-test'
           for f in tests/real/manager.sh manager/nixguard_ar_rules.xml; do vm "cat > /opt/nixguard-test/$(basename "$f")" < "$f"; done
           vm "bash /opt/nixguard-test/manager.sh install $MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml"
-          vm 'nohup bash /opt/nixguard-test/manager.sh echo >/dev/null 2>&1 & sleep 1'
+          vm 'nohup bash /opt/nixguard-test/manager.sh echo </dev/null >/dev/null 2>&1 & sleep 1'
       - name: Install the agent customers get, and the two scripts
         run: |
           name="$(tr . - <<< "$MANAGER_IP").nip.io"
@@ -98,8 +100,8 @@ jobs:
       - name: Isolate and release this machine
         timeout-minutes: 30
         env:
-          NIXGUARD_TEST_VM: '["colima","ssh","--","sudo","bash","-s"]'
+          NIXGUARD_TEST_VM: '["limactl","shell","--workdir","/","vm","sudo","bash","-s"]'
         run: python3 tests/real/isolate_real.py "$MANAGER_IP" ci-mac
       - name: The agent's log
         if: always()
-        run: tail -40 ~/.colima/_lima/colima/*.log || true; sudo tail -40 /Library/Ossec/logs/ossec.log
+        run: tail -40 ~/.lima/vm/*.log || true; sudo tail -40 /Library/Ossec/logs/ossec.log
