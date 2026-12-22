@@ -407,7 +407,9 @@ class MacosSoc2(unittest.TestCase):
         delay = fm.pref("com.apple.screensaver", "askForPasswordDelay", managed=True)
         self.expect(4007, "passed", {**saver, delay: (0, "5"), "stat -f %Su /dev/console": (0, "root")})
         self.expect(4007, "failed", {**saver, delay: (0, "2147483647")}, fm.BAD)
-        self.expect(4007, "passed", {fm.pref("jane/com.apple.screensaver", "askForPassword", managed=True): (0, "1")}, fm.BAD)
+        self.expect(4007, "failed", saver, fm.BAD)  # no delay in the profile: the person's own setting decides
+        self.expect(4007, "passed", {fm.pref("jane/com.apple.screensaver", k, managed=True): (0, v)
+                                     for k, v in (("askForPassword", "1"), ("askForPasswordDelay", "0"))}, fm.BAD)
 
     def test_sharing_services(self):
         listing = "launchctl print-disabled system"

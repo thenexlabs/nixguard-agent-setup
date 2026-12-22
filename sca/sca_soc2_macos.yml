@@ -113,11 +113,11 @@ checks:
     compliance:
       - tsc: ["CC6.1"]
     rules:
-      # A profile (computer or user) that sets askForPassword with a delay of up to 300 seconds passes. Otherwise it is a
+      # A profile (computer or user) that sets askForPassword and a readable delay of up to 300 seconds passes. Otherwise it is a
       # per-user setting that root cannot read for itself, so sysadminctl runs as the console user: "screenLock delay is
       # immediate", "screenLock delay is 300 seconds" or "screenLock is off". Exit 127 is how a command tells Wazuh "could not
       # run" (wm_exec.c): nobody signed in, or an answer this does not know, is "not applicable", never passed.
-      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; u=$(stat -f %Su /dev/console); for d in \"/Library/Managed Preferences\" \"/Library/Managed Preferences/$u\"; do p=$(defaults read \"$d/com.apple.screensaver\" askForPassword 2>/dev/null); s=$(defaults read \"$d/com.apple.screensaver\" askForPasswordDelay 2>/dev/null); case $p in 1|true) [ \"${s:-0}\" -le 300 ] && echo lock-on && exit 0;; esac; done; case $u in \"\"|root|_*) exit 127;; esac; o=$(launchctl asuser $(id -u \"$u\") sudo -n -u \"$u\" sysadminctl -screenLock status 2>&1); case $o in *\"screenLock is off\"*) echo lock-off;; *\"screenLock delay is immediate\"*) echo lock-on;; *\"screenLock delay is \"[0-9]*) s=${o##*screenLock delay is }; [ \"${s%%[!0-9]*}\" -le 300 ] && echo lock-on || echo lock-late;; *) exit 127;; esac" -> r:^lock-on$'
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; u=$(stat -f %Su /dev/console); for d in \"/Library/Managed Preferences\" \"/Library/Managed Preferences/$u\"; do p=$(defaults read \"$d/com.apple.screensaver\" askForPassword 2>/dev/null); s=$(defaults read \"$d/com.apple.screensaver\" askForPasswordDelay 2>/dev/null); case $p in 1|true) [ \"${s:-999}\" -le 300 ] && echo lock-on && exit 0;; esac; done; case $u in \"\"|root|_*) exit 127;; esac; o=$(launchctl asuser $(id -u \"$u\") sudo -n -u \"$u\" sysadminctl -screenLock status 2>&1); case $o in *\"screenLock is off\"*) echo lock-off;; *\"screenLock delay is immediate\"*) echo lock-on;; *\"screenLock delay is \"[0-9]*) s=${o##*screenLock delay is }; [ \"${s%%[!0-9]*}\" -le 300 ] && echo lock-on || echo lock-late;; *) exit 127;; esac" -> r:^lock-on$'
     condition: "all"
 
   - id: 4008
