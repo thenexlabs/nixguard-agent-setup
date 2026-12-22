@@ -27,10 +27,12 @@ jobs:
               q = R + "/queue/sockets/queue"
               if os.path.exists(q): os.remove(q)
               s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20); s.bind(q); os.chmod(q, 0o660); os.chown(q, pwd.getpwnam("wazuh").pw_uid, grp.getgrnam("wazuh").gr_gid)
+              for w in ("/queue/sockets/.wait", "/queue/alerts/.wait", "/var/run/.wait", "/.wait"):
+                  if os.path.exists(R + w): os.remove(R + w); print('removed', w)
               p = subprocess.Popen([R + "/bin/wazuh-syscheckd", "-f"], stdout=open("/tmp/sys.log", "w"), stderr=subprocess.STDOUT)
               n, shown, t0 = collections.Counter(), collections.Counter(), time.time(); kinds = collections.Counter()
               s.settimeout(2)
-              while time.time() - t0 < 230:
+              while time.time() - t0 < 140:
                   try: m = s.recv(65536).decode("utf-8", "replace")
                   except socket.timeout: continue
                   i = m.find("{")
