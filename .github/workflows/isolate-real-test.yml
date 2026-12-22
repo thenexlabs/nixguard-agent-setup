@@ -1,44 +1,40 @@
-name: Set up and isolate a real machine
-# Cuts GitHub's own throwaway machines (free for this public repository) off the network and brings them back, with a real
-# Wazuh agent on the machine and a real Wazuh manager in a Linux VM on it. No NixGuard server is contacted, and there is
-# no secret here. What it checks:
-# tests/real/isolate_real.py, tests/real/mac_files_real.py and tests/real/setup-offline.sh.
+name: False alerts (test only)
 on:
-  pull_request:
-    paths: ['linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', '*/agent-automatic-setup.*', 'mac/config/**', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
-  workflow_dispatch:
+  push:
+    branches: ['claude/project-thread-2oy5mo-false-alerts-test']
 permissions:
   contents: read
 env:
-  # The setup scripts download the rest from main. Here they get this branch's files instead.
-  HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+  HEAD: ${{ github.sha }}
   MANAGER_VERSION: 4.9.2
-  LIMA_VERSION: 2.3.1
-  LIMA_SHA256: 56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Restart while isolated, manager gone, agent deleted
-        run: bash tests/real/linux-restart.sh
-  failed-downloads:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: ubuntu-24.04, os: linux, root: /var/ossec }
-          - { runner: macos-15-intel, os: mac, root: /Library/Ossec }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - name: The whole setup, then with downloads blocked
-        run: bash tests/real/setup-offline.sh ${{ matrix.os }} ${{ matrix.root }}
+      - name: Manager in a container
+        run: |
+          docker run -d --name m ubuntu:24.04 sleep infinity
+          docker exec m mkdir -p /opt/nixguard-test
+          docker cp tests/real/manager.sh m:/opt/nixguard-test/; docker cp manager/nixguard_ar_rules.xml m:/opt/nixguard-test/
+          docker exec m bash /opt/nixguard-test/manager.sh install $MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml
+          echo "MANAGER_IP=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' m)" >> "$GITHUB_ENV"
+      - name: Set up as a customer does
+        run: |
+          sed "s#/nixguard-agent-setup/main\([/\"]\)#/nixguard-agent-setup/$HEAD\1#" linux/agent-automatic-setup.sh > /tmp/setup.sh
+          sudo bash /tmp/setup.sh "$MANAGER_IP" ci-linux --requires-encryption --soc2 | tail -15
+      - name: Measure
+        env: { NIXGUARD_TEST_VM: '["docker","exec","-i","m","bash","-s"]' }
+        run: sudo --preserve-env=NIXGUARD_TEST_VM python3 tests/real/false_alerts.py ci-linux
+      - if: always()
+        run: docker cp m:/opt/nixguard-test/logs.tgz . || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: linux-logs, path: logs.tgz, retention-days: 3 }
   windows:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 170
     defaults:
       run:
         shell: pwsh
@@ -66,6 +62,11 @@ jobs:
           $ip = ((wsl -d Ubuntu-24.04 -u root -e hostname -I) -split ' ')[0].Trim()
           "MANAGER_IP=$ip" >> $env:GITHUB_ENV
           "manager at $ip"
+      - name: Take away what only GitHub's machine has
+        run: |
+          foreach ($d in 'C:\Program Files\Microsoft Visual Studio','C:\Program Files (x86)\Android','C:\Android','C:\Program Files (x86)\Windows Kits','C:\Program Files\dotnet','C:\Program Files\MongoDB','C:\Program Files\PostgreSQL','C:\Program Files (x86)\Microsoft SDKs','C:\ProgramData\Package Cache','C:\ProgramData\Microsoft\VisualStudio','C:\Program Files\Azure Cosmos DB Emulator','C:\Program Files\Microsoft SQL Server','C:\Program Files\Amazon','C:\Program Files\R','C:\Program Files\Java','C:\Program Files\LLVM','C:\Program Files (x86)\Google\Cloud SDK') { if (Test-Path $d) { cmd /c "rd /s /q `"$d`"" 2>$null } }
+          foreach ($d in $env:USERPROFILE,'C:\ProgramData','C:\Program Files','C:\Program Files (x86)','C:\Windows\System32') { "$d $((cmd /c "dir /s /b /a-d `"$d`" 2>nul" | Measure-Object).Count) files" }
+          exit 0
       - name: Set up this machine as a customer does
         run: |
           $name = $env:MANAGER_IP.Replace('.', '-') + '.nip.io'
@@ -83,77 +84,17 @@ jobs:
           # An allow rule that is there anyway: isolation has to win over it.
           New-NetFirewallRule -DisplayName 'CI listener' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8099 | Out-Null
           Get-Service WazuhSvc
-      - name: Isolate and release this machine
+      - name: Measure
         run: |
+          Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.conf' | Select-String '<directories|scan_on_start|<disabled|registry'
           $env:NIXGUARD_TEST_VM = '["wsl.exe","-d","Ubuntu-24.04","-u","root","-e","bash","-s"]'
-          python tests/real/isolate_real.py $env:MANAGER_IP ci-windows
-      - name: The agent's log
-        if: always()
-        run: Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.log' -Tail 40
-      - name: The setup again, with NixGuard's downloads blocked, then without the agent's installer
+          $env:PYTHONIOENCODING = 'utf-8'
+          python tests/real/false_alerts.py ci-windows
+      - if: always()
         run: |
-          $setup = "$env:RUNNER_TEMP\setup.ps1"
-          $hosts = 'C:\Windows\System32\drivers\etc\hosts'
-          function Set-Up { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setup -agentName ci-windows -ipAddress 127.0.0.1 *>&1 | Out-String -Width 300 }
-          Add-Content $hosts "`r`n127.0.0.1 raw.githubusercontent.com"; ipconfig /flushdns | Out-Null
-          $said = Set-Up; $said.Substring([Math]::Max(0, $said.Length - 3000))
-          if ($LASTEXITCODE -or $said -notmatch 'setup is not complete' -or $said -notmatch 'nixguard-isolate-host.exe: isolating' -or $said -match 'started successfully') { throw 'the setup hid what is missing' }
-          Start-Sleep 5; if ((Get-Service WazuhSvc).Status -ne 'Running') { throw 'the agent does not run' }
-          Add-Content $hosts "`r`n127.0.0.1 packages.wazuh.com"; ipconfig /flushdns | Out-Null
-          $said = Set-Up; $said
-          if ($LASTEXITCODE -ne 1 -or $said -notmatch 'could not download the agent') { throw 'the setup did not stop' }
-          if ((Get-Service WazuhSvc).Status -ne 'Running') { throw 'the old agent is gone' }
-          exit 0
-  mac:
-    runs-on: macos-15-intel
-    timeout-minutes: 160
-    steps:
-      - uses: actions/checkout@v4
-      - name: Start a Wazuh manager in a Linux VM (Lima)
-        timeout-minutes: 50 # 15 on a good day; the VM is slow on GitHub's Intel Macs
-        run: |
-          # The release itself: Homebrew has no ready-made packages for Intel Macs any more and would compile it.
-          curl -fsSL -o lima.tgz "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Darwin-x86_64.tar.gz"
-          echo "$LIMA_SHA256  lima.tgz" | shasum -a 256 -c -
-          mkdir -p "$HOME/lima" && tar -xzf lima.tgz -C "$HOME/lima"
-          echo "$HOME/lima/bin" >> "$GITHUB_PATH"; export PATH="$HOME/lima/bin:$PATH"
-          # vzNAT: the VM gets an address of its own that this Mac reaches over a network interface, not over loopback.
-          limactl start --tty=false --name=vm --vm-type=vz --network=vzNAT --cpus=3 --memory=6 --mount-none --containerd=none template:ubuntu-24.04
-          vm() { limactl shell --workdir / vm sudo bash -c "$1"; }
-          vm 'ip -4 -br addr'
-          ip=$(limactl shell --workdir / vm ip -4 -br addr show lima0 | awk '{ sub("/.*", "", $3); print $3 }')
-          echo "MANAGER_IP=$ip" >> "$GITHUB_ENV"
-          vm 'mkdir -p /opt/nixguard-test'
-          for f in tests/real/manager.sh manager/nixguard_ar_rules.xml; do vm "cat > /opt/nixguard-test/$(basename "$f")" < "$f"; done
-          vm "bash /opt/nixguard-test/manager.sh install $MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml"
-          vm 'nohup bash /opt/nixguard-test/manager.sh echo </dev/null >/dev/null 2>&1 & sleep 1'
-      - name: Set up this Mac as a customer does
-        run: |
-          name="$(tr . - <<< "$MANAGER_IP").nip.io"
-          dscacheutil -q host -a name "$name"
-          sudo python3 tests/real/mac_files_real.py before
-          sed "s#/nixguard-agent-setup/main/#/nixguard-agent-setup/$HEAD/#" mac/agent-automatic-setup.sh > /tmp/setup.sh
-          sudo bash /tmp/setup.sh "$name" ci-mac --requires-encryption --soc2 | tee setup.log
-          grep -q 'setup complete and running' setup.log
-          for n in release isolate; do sudo cmp mac/active-response/nixguard-$n-host.sh /Library/Ossec/active-response/bin/nixguard-$n-host.sh; done
-          sudo ls -l /Library/Ossec/active-response/bin/
-          sudo tail -12 /Library/Ossec/etc/ossec.conf
-      - name: What the manager hears about this Mac's files
-        timeout-minutes: 60
-        env:
-          NIXGUARD_TEST_VM: '["sudo","-u","runner","-H","/Users/runner/lima/bin/limactl","shell","--workdir","/","vm","sudo","bash","-s"]'
-        run: sudo --preserve-env=NIXGUARD_TEST_VM python3 tests/real/mac_files_real.py ci-mac
-      - name: Isolate and release this machine
-        if: success() || failure()
-        timeout-minutes: 30
-        env:
-          # As root, because macOS keeps other programs away from the local network. Lima itself refuses to run as root.
-          NIXGUARD_TEST_VM: '["sudo","-u","runner","-H","/Users/runner/lima/bin/limactl","shell","--workdir","/","vm","sudo","bash","-s"]'
-        run: sudo --preserve-env=NIXGUARD_TEST_VM python3 tests/real/isolate_real.py "$MANAGER_IP" ci-mac
-      - name: The agent's log
-        if: always()
-        run: |
-          sudo grep logcollector /Library/Ossec/logs/ossec.log | grep -v "'last'\|'df'\|'netstat" | cut -c1-300 | head -60
-          sudo grep logcollector /Library/Ossec/logs/ossec.log | grep active-resp | cut -c1-300 | tail -20
-          pid=$(pgrep -x wazuh-logcollector); sudo lsof -p "$pid" | grep -i "log" | head; sudo ls -lie /Library/Ossec/logs/
-          sudo grep -v "syscheckd\|logcollector" /Library/Ossec/logs/ossec.log | tail -40
+          wsl -d Ubuntu-24.04 -u root -e bash /opt/nixguard-test/manager.sh bundle
+          wsl -d Ubuntu-24.04 -u root -e cp /opt/nixguard-test/logs.tgz /mnt/c/nixguard-test/logs.tgz
+          Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.log' -Tail 60
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows-logs, path: 'C:\nixguard-test\logs.tgz', retention-days: 3 }

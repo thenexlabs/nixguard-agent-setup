@@ -26,6 +26,9 @@ case "$1" in
         sed -i 's/<logall_json>no/<logall_json>yes/' /var/ossec/etc/ossec.conf
         install -m 660 -o wazuh -g wazuh "$3" /var/ossec/etc/rules/nixguard_ar_rules.xml
         /var/ossec/bin/wazuh-analysisd -t
+        for CHANNEL in 'Microsoft-Windows-Windows Defender/Operational' 'Microsoft-Windows-Windows Firewall With Advanced Security/Firewall'; do
+          printf '\n<agent_config os="Windows">\n  <localfile>\n    <location>%s</location>\n    <log_format>eventchannel</log_format>\n  </localfile>\n</agent_config>\n' "$CHANNEL" >> /var/ossec/etc/shared/default/agent.conf
+        done
         /var/ossec/bin/wazuh-control start
         for _ in $(seq 60); do
             if api GET / 2>/dev/null | grep -q api_version; then echo "manager is up"; exit 0; fi
@@ -61,6 +64,18 @@ PY
         ;;
     seen) # <location> <text>: how many events from there hold the text
         grep -F "\"location\":\"$2\"" /var/ossec/logs/archives/archives.json | grep -cF -- "$3" || true ;;
+    all) # <skip>: every alert after the first <skip>, short
+        python3 - "$2" <<'PY'
+import json, sys
+for n, line in enumerate(open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors="replace")):
+    if n < int(sys.argv[1]): continue
+    try: a = json.loads(line)
+    except ValueError: a = {"rule": {"level": 0, "id": "?", "description": "unreadable"}}
+    s = a.get("syscheck", {})
+    print(json.dumps({"l": a["rule"]["level"], "r": a["rule"]["id"], "d": a["rule"]["description"], "g": a.get("agent", {}).get("id"), "e": s.get("event"), "p": s.get("path"), "a": ",".join(s.get("changed_attributes", []))}))
+PY
+        ;;
+    bundle) tar -czf /opt/nixguard-test/logs.tgz -C /var/ossec/logs alerts/alerts.json archives/archives.json ;;
     trace) # <text>: where a result went missing
         echo "in archives.json: $(grep -c -- "$2" /var/ossec/logs/archives/archives.json) of $(wc -l < /var/ossec/logs/archives/archives.json) events"
         grep -- "$2" /var/ossec/logs/archives/archives.json | tail -3 | cut -c1-900
