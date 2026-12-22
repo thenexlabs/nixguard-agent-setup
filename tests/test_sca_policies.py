@@ -376,6 +376,10 @@ class MacosSoc2(unittest.TestCase):
         self.expect(4013, "passed", {fm.pref("com.apple.timed", "TMAutomaticTimeOnlyEnabled", managed=True): (0, "1")}, fm.BAD)
         self.expect(4005, "passed", {fm.ddm("automaticallyDownload"): (0, "1")}, fm.BAD)
         self.expect(4006, "passed", {fm.ddm("automaticallyInstallSystemAndSecurityUpdates"): (0, "1")}, fm.BAD)
+        # Any other declared value is not one Apple documents, and the local settings no longer decide: never passed.
+        for value in ("0", "2"):
+            self.expect(4005, "not applicable", {fm.ddm("automaticallyDownload"): (0, value)})
+            self.expect(4006, "not applicable", {fm.ddm("automaticallyInstallSystemAndSecurityUpdates"): (0, value)})
 
     def test_what_the_hardening_fixes_write_passes(self):
         # nixguard-harden.sh on macOS: mac-auto-updates and mac-guest-off write these; the others change what 4001-4003 read.

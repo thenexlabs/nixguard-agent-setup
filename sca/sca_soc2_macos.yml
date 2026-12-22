@@ -88,10 +88,10 @@ checks:
     rules:
       # A configuration profile's value wins over the local one. Not set means on: Apple's payload reference gives true as the
       # default of all four keys used here and in 4006. Only "does not exist" counts as not set; any other error fails.
-      # The second rule is Declarative Device Management, which replaces the profile keys from macOS 26 (as mSCP reads it).
-      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; for k in AutomaticCheckEnabled AutomaticDownload; do g com.apple.SoftwareUpdate $k; case $v in 1|true|unset) ;; *) exit 1;; esac; done; echo updates-on" -> r:^updates-on$'
-      - 'c:/usr/bin/plutil -extract SUCorePersistedStatePolicyFields.SUCoreDDMDeclarationGlobalSettings.automaticallyDownload raw -o - /var/db/softwareupdate/SoftwareUpdateDDMStatePersistence.plist -> r:^1$|^true$'
-    condition: "any"
+      # Declarative Device Management, which replaces the profile keys from macOS 26, wins over both: 1 is on (as mSCP
+      # reads it). Apple documents no other value, so any other is "not applicable" (exit 127, see 4007), never passed.
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; d=$(plutil -extract SUCorePersistedStatePolicyFields.SUCoreDDMDeclarationGlobalSettings.automaticallyDownload raw -o - /var/db/softwareupdate/SoftwareUpdateDDMStatePersistence.plist 2>/dev/null) && case $d in 1|true) echo updates-on; exit 0;; \"\") ;; *) exit 127;; esac; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; for k in AutomaticCheckEnabled AutomaticDownload; do g com.apple.SoftwareUpdate $k; case $v in 1|true|unset) ;; *) exit 1;; esac; done; echo updates-on" -> r:^updates-on$'
+    condition: "all"
 
   - id: 4006
     title: "Security responses and system files install automatically"
@@ -102,9 +102,8 @@ checks:
       - tsc: ["CC7.1", "CC8.1"]
     rules:
       # Read the same way as 4005.
-      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; for k in ConfigDataInstall CriticalUpdateInstall; do g com.apple.SoftwareUpdate $k; case $v in 1|true|unset) ;; *) exit 1;; esac; done; echo security-updates-on" -> r:^security-updates-on$'
-      - 'c:/usr/bin/plutil -extract SUCorePersistedStatePolicyFields.SUCoreDDMDeclarationGlobalSettings.automaticallyInstallSystemAndSecurityUpdates raw -o - /var/db/softwareupdate/SoftwareUpdateDDMStatePersistence.plist -> r:^1$|^true$'
-    condition: "any"
+      - 'c:sh -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; d=$(plutil -extract SUCorePersistedStatePolicyFields.SUCoreDDMDeclarationGlobalSettings.automaticallyInstallSystemAndSecurityUpdates raw -o - /var/db/softwareupdate/SoftwareUpdateDDMStatePersistence.plist 2>/dev/null) && case $d in 1|true) echo security-updates-on; exit 0;; \"\") ;; *) exit 127;; esac; g(){ v=$(defaults read \"/Library/Managed Preferences/$1\" $2 2>/dev/null) || v=$(defaults read /Library/Preferences/$1 $2 2>&1) || case $v in *\"does not exist\"*) v=unset;; *) v=unreadable;; esac; }; for k in ConfigDataInstall CriticalUpdateInstall; do g com.apple.SoftwareUpdate $k; case $v in 1|true|unset) ;; *) exit 1;; esac; done; echo security-updates-on" -> r:^security-updates-on$'
+    condition: "all"
 
   - id: 4007
     title: "The screen locks and asks for a password"
