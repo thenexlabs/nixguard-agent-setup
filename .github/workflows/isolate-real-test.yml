@@ -95,6 +95,9 @@ jobs:
           curl -fsS -o agent.pkg https://packages.wazuh.com/4.x/macos/wazuh-agent-4.7.4-1.intel64.pkg
           echo "WAZUH_MANAGER='$name' && WAZUH_AGENT_NAME='ci-mac'" > /tmp/wazuh_envs
           sudo installer -pkg agent.pkg -target /
+          # What the setup script does next: without it no result would reach the manager.
+          sed -n '/^forward_active_responses() {/,/^}/p' mac/agent-automatic-setup.sh > /tmp/forward.sh
+          sudo bash -c '. /tmp/forward.sh; forward_active_responses'
           for n in release isolate; do sudo install -m 750 -o root -g wazuh "mac/active-response/nixguard-$n-host.sh" /Library/Ossec/active-response/bin/; done
           echo logcollector.debug=2 | sudo tee -a /Library/Ossec/etc/local_internal_options.conf >/dev/null
           sudo /Library/Ossec/bin/wazuh-control start
