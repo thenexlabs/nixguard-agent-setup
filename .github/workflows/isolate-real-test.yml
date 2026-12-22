@@ -67,11 +67,11 @@ jobs:
         run: Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.log' -Tail 40
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Start a Wazuh manager in a Linux VM (Lima)
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           # The release itself: Homebrew has no ready-made packages for Intel Macs any more and would compile it.
           curl -fsSL -o lima.tgz "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Darwin-x86_64.tar.gz"
@@ -79,7 +79,7 @@ jobs:
           mkdir -p "$HOME/lima" && tar -xzf lima.tgz -C "$HOME/lima"
           echo "$HOME/lima/bin" >> "$GITHUB_PATH"; export PATH="$HOME/lima/bin:$PATH"
           # vzNAT: the VM gets an address of its own that this Mac reaches over a network interface, not over loopback.
-          limactl start --tty=false --name=vm --vm-type=vz --network=vzNAT --cpus=3 --memory=6 --mount-none template:ubuntu-24.04
+          limactl start --tty=false --name=vm --vm-type=vz --network=vzNAT --cpus=3 --memory=6 --mount-none --containerd=none template:ubuntu-24.04
           vm() { limactl shell --workdir / vm sudo bash -c "$1"; }
           vm 'ip -4 -br addr'
           ip=$(limactl shell --workdir / vm ip -4 -br addr show lima0 | awk '{ sub("/.*", "", $3); print $3 }')
