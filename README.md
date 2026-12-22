@@ -109,7 +109,7 @@ in `/Library/Ossec/ruleset/sca/` (owner `root:wazuh`, mode 640) and restart the 
 
 `nixguard-remediate` blocks an IPv4 address in the host firewall (iptables or firewalld on Linux, pf on macOS, a
 Windows Firewall rule named `NixGuard Block <ip>`), reads the rule back, and writes one result line to the agent's
-`active-responses.log`, which every Wazuh agent forwards by default:
+`active-responses.log`, which the agent forwards to the manager (on a Mac, because our setup script adds it: Wazuh's macOS installer leaves it out):
 
 ```text
 2026/11/12 10:00:00 active-response/bin/nixguard-remediate: {"version":1,"command":"add","parameters":{"program":"nixguard-remediate"},"nixguard":{"action":"block-ip","target":"203.0.113.7","run":"ngr-...","result":"success","reason":"blocked"}}
