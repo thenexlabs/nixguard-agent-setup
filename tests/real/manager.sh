@@ -49,14 +49,14 @@ PY
         ;;
     scan) # <agent id>: look at the watched files now
         api PUT "/syscheck?agents_list=$2" ;;
-    files) # one "<rule>\t<what happened>\t<path>" line for every alert about a file
+    files) # one "<rule>\t<what happened>\t<path>\t<what changed>" line for every alert about a file
         python3 - <<'PY'
 import json
 for line in open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors="replace"):
     if '"syscheck"' in line:
         alert = json.loads(line)
         if "path" in alert.get("syscheck", {}):
-            print(alert["rule"]["id"], alert["syscheck"].get("event"), alert["syscheck"]["path"], sep="\t")
+            print(alert["rule"]["id"], alert["syscheck"].get("event"), alert["syscheck"]["path"], ",".join(alert["syscheck"].get("changed_attributes", [])), sep="\t")
 PY
         ;;
     seen) # <location> <text>: how many events from there hold the text

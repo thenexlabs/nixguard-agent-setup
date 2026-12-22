@@ -26,6 +26,21 @@ class FimConf(unittest.TestCase):
         for folder in FOLDERS:
             self.assertNotIn("report_changes", folder.attrib)
 
+    def test_no_file_numbers(self):
+        """With them, the agent reports files that did not change. The order counts: check_all turns them on again."""
+        for folder in FOLDERS:
+            self.assertEqual(folder.get("check_inode"), "no")
+            self.assertLess(list(folder.attrib).index("check_all"), list(folder.attrib).index("check_inode"))
+        line = re.search(r"^ *(perl -i -pe '.*check_inode.*') \"\$ossecConfPath\"$", SETUP, re.M).group(1)
+        text = "<directories>/etc</directories>\n<directories check_all=\"yes\">/bin</directories>\n<directories check_all=\"yes\" check_inode=\"no\">/x</directories>\n"
+        with tempfile.NamedTemporaryFile("w", suffix=".conf") as f:
+            f.write(text)
+            f.flush()
+            subprocess.run(["sh", "-c", f'{line} "$0"', f.name], check=True)
+            with open(f.name, encoding="utf-8") as changed:
+                self.assertEqual([re.findall(r'\w+="\w+"', x) for x in changed.read().splitlines()],
+                                 [['check_inode="no"'], ['check_all="yes"', 'check_inode="no"'], ['check_all="yes"', 'check_inode="no"']])
+
     def test_downloads_only_programs_and_what_carries_them(self):
         downloads = [d for d in FOLDERS if d.text.endswith("/Downloads")]
         self.assertEqual(len(downloads), 1)

@@ -58,7 +58,7 @@ def scans():
 
 def alerts():
     lines = [line.split("\t") for line in manager("files").splitlines()]
-    return {(event, path) for _, event, path in (line for line in lines if len(line) == 3)}
+    return {(line[1], line[2]) for line in lines if len(line) >= 3}
 
 
 def look(agent):
@@ -116,7 +116,10 @@ for event, path in sorted(expected):
     check(f"{event}: {path}", (event, path) in got)
 check("nothing else, after ordinary use", not got - expected, sorted(got - expected)[:20])
 
-check("another look without a change raises nothing", look(agent) and (time.sleep(20) or alerts() == got), sorted(alerts() - got)[:10])
+lines = manager("files").splitlines()
+looked = look(agent)
+time.sleep(20)
+check("another look without a change raises nothing", looked and manager("files").splitlines() == lines, manager("files").splitlines()[len(lines):][:10])
 
 # The list of start-up items is sent every 10 minutes.
 check("a new start-up item is in the list the manager gets",
