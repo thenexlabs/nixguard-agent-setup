@@ -68,10 +68,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Start a Wazuh manager in a Linux VM (Colima)
+      - name: Get Colima
+        timeout-minutes: 10
         run: |
-          brew install -q colima docker
-          colima start --vm-type vz --network-address --cpu 3 --memory 6 --mount-type virtiofs
+          sysctl kern.hv_support machdep.cpu.brand_string hw.memsize; sw_vers
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install colima
+      - name: Start a Wazuh manager in a Linux VM (Colima)
+        timeout-minutes: 12
+        run: |
+          colima start --verbose --runtime none --vm-type vz --network-address --cpu 3 --memory 6
           colima list
           ip=$(colima list --json | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["address"])')
           echo "MANAGER_IP=$ip" >> "$GITHUB_ENV"
@@ -90,9 +96,10 @@ jobs:
           for n in release isolate; do sudo install -m 750 -o root -g wazuh "mac/active-response/nixguard-$n-host.sh" /Library/Ossec/active-response/bin/; done
           sudo /Library/Ossec/bin/wazuh-control start
       - name: Isolate and release this machine
+        timeout-minutes: 30
         env:
           NIXGUARD_TEST_VM: '["colima","ssh","--","sudo","bash","-s"]'
         run: python3 tests/real/isolate_real.py "$MANAGER_IP" ci-mac
       - name: The agent's log
         if: always()
-        run: sudo tail -40 /Library/Ossec/logs/ossec.log
+        run: tail -40 ~/.colima/_lima/colima/*.log || true; sudo tail -40 /Library/Ossec/logs/ossec.log

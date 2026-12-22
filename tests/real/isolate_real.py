@@ -250,6 +250,8 @@ def main():
         isolated_checks("put back", None, me)
         set_expired()
         started = time.time()
+        if WINDOWS: # it was just seen to run by itself; after five more minutes offline GitHub gives up on the machine
+            sh(["schtasks", "/Run", "/TN", "NixGuard Isolate"])
         check("at the end of its time the machine releases itself", wait(TICK + 90, lambda: tcp(*OUTSIDE[0])), f"{time.time() - started:.0f} s")
         alert = wait(90, lambda: "100928 expired" in manager("alerts", run))
         check("the manager hears of that too", bool(alert))
