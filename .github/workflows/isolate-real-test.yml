@@ -1,0 +1,98 @@
+name: Isolate a real Mac and Windows machine
+# Cuts GitHub's own throwaway machines (free for this public repository) off the network and brings them back, with a real
+# Wazuh agent on the machine and a real Wazuh manager in a Linux VM on it. No NixGuard server is contacted, and there is
+# no secret here. What it checks: tests/real/isolate_real.py.
+on:
+  pull_request:
+    paths: ['mac/active-response/nixguard-*-host.sh', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: isolate-real-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MANAGER_VERSION: 4.9.2
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start a Wazuh manager in a Linux VM (WSL 2)
+        run: |
+          $env:WSL_UTF8 = 1
+          wsl --set-default-version 2
+          wsl --install -d Ubuntu-24.04 --no-launch
+          if ($LASTEXITCODE) { throw "no WSL" }
+          ubuntu2404.exe install --root
+          wsl -l -v
+          # WSL stops a VM nobody uses.
+          Start-Process wsl -ArgumentList '-d','Ubuntu-24.04','-u','root','--','sleep','7200' -WindowStyle Hidden
+          New-Item -ItemType Directory C:\nixguard-test | Out-Null
+          Copy-Item tests/real/manager.sh, manager/nixguard_ar_rules.xml C:\nixguard-test
+          wsl -d Ubuntu-24.04 -u root -- bash -c "mkdir -p /opt/nixguard-test && cd /mnt/c/nixguard-test && for f in *; do tr -d '\r' < `$f > /opt/nixguard-test/`$f; done"
+          wsl -d Ubuntu-24.04 -u root -- bash /opt/nixguard-test/manager.sh install $env:MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml
+          if ($LASTEXITCODE) { throw "no manager" }
+          Start-Process wsl -ArgumentList '-d','Ubuntu-24.04','-u','root','--','bash','/opt/nixguard-test/manager.sh','echo' -WindowStyle Hidden
+          $ip = ((wsl -d Ubuntu-24.04 -u root -- hostname -I) -split ' ')[0].Trim()
+          "MANAGER_IP=$ip" >> $env:GITHUB_ENV
+          "manager at $ip"
+      - name: Install the agent customers get, and the two programs built as setup builds them
+        run: |
+          $name = $env:MANAGER_IP.Replace('.', '-') + '.nip.io'
+          Resolve-DnsName $name -Type A | Out-String
+          Invoke-WebRequest https://packages.wazuh.com/4.x/windows/wazuh-agent-4.9.1-1.msi -OutFile $env:TEMP\agent.msi
+          Start-Process msiexec.exe -Wait -ArgumentList '/i', "$env:TEMP\agent.msi", '/q', "WAZUH_MANAGER=$name", 'WAZUH_AGENT_NAME=ci-windows'
+          python -m pip install -q pyinstaller
+          foreach ($n in 'nixguard-release-host', 'nixguard-isolate-host') {
+            python -m PyInstaller -F --distpath $env:TEMP\dist --workpath $env:TEMP\build --specpath $env:TEMP "windows/active-response/$n.py" 2>$null
+            Copy-Item "$env:TEMP\dist\$n.exe" 'C:\Program Files (x86)\ossec-agent\active-response\bin\'
+          }
+          Get-ChildItem 'C:\Program Files (x86)\ossec-agent\active-response\bin\'
+          # An allow rule that is there anyway: isolation has to win over it.
+          New-NetFirewallRule -DisplayName 'CI listener' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8099 | Out-Null
+          Start-Service WazuhSvc
+      - name: Isolate and release this machine
+        run: |
+          $env:NIXGUARD_TEST_VM = '["wsl.exe","-d","Ubuntu-24.04","-u","root","--","bash","-c"]'
+          python tests/real/isolate_real.py $env:MANAGER_IP ci-windows
+      - name: The agent's log
+        if: always()
+        run: Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.log' -Tail 40
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start a Wazuh manager in a Linux VM (Colima)
+        run: |
+          brew install -q colima docker
+          colima start --vm-type vz --network-address --cpu 3 --memory 6 --mount-type virtiofs
+          colima list
+          ip=$(colima list --json | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["address"])')
+          echo "MANAGER_IP=$ip" >> "$GITHUB_ENV"
+          vm() { colima ssh -- sudo bash -c "$1"; }
+          vm 'mkdir -p /opt/nixguard-test'
+          for f in tests/real/manager.sh manager/nixguard_ar_rules.xml; do vm "cat > /opt/nixguard-test/$(basename "$f")" < "$f"; done
+          vm "bash /opt/nixguard-test/manager.sh install $MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml"
+          vm 'nohup bash /opt/nixguard-test/manager.sh echo >/dev/null 2>&1 & sleep 1'
+      - name: Install the agent customers get, and the two scripts
+        run: |
+          name="$(tr . - <<< "$MANAGER_IP").nip.io"
+          dscacheutil -q host -a name "$name"
+          curl -fsS -o agent.pkg https://packages.wazuh.com/4.x/macos/wazuh-agent-4.7.4-1.intel64.pkg
+          echo "WAZUH_MANAGER='$name' && WAZUH_AGENT_NAME='ci-mac'" > /tmp/wazuh_envs
+          sudo installer -pkg agent.pkg -target /
+          for n in release isolate; do sudo install -m 750 -o root -g wazuh "mac/active-response/nixguard-$n-host.sh" /Library/Ossec/active-response/bin/; done
+          sudo /Library/Ossec/bin/wazuh-control start
+      - name: Isolate and release this machine
+        env:
+          NIXGUARD_TEST_VM: '["colima","ssh","--","sudo","bash","-c"]'
+        run: python3 tests/real/isolate_real.py "$MANAGER_IP" ci-mac
+      - name: The agent's log
+        if: always()
+        run: sudo tail -40 /Library/Ossec/logs/ossec.log
