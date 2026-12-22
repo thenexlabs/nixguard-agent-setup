@@ -8,9 +8,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: isolate-real-${{ github.ref }}
-  cancel-in-progress: true
 env:
   MANAGER_VERSION: 4.9.2
 jobs:
@@ -28,7 +25,6 @@ jobs:
           wsl --set-default-version 2
           wsl --install -d Ubuntu-24.04 --no-launch
           if ($LASTEXITCODE) { throw "no WSL" }
-          ubuntu2404.exe install --root
           wsl -l -v
           # WSL stops a VM nobody uses.
           Start-Process wsl -ArgumentList '-d','Ubuntu-24.04','-u','root','--','sleep','7200' -WindowStyle Hidden
