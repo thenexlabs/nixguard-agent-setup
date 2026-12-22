@@ -1,0 +1,12 @@
+name: Probe
+# Throwaway: what may a background program see on a Mac? Never merged.
+on: { push: { branches: ['claude/project-thread-2oy5mo-probe'] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-14, macos-26] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash probe.sh
