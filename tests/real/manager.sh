@@ -21,6 +21,8 @@ case "$1" in
         dpkg -i /tmp/manager.deb >/dev/null
         # Not part of this test, and it downloads a large database.
         sed -i '/<vulnerability-detection>/,/<\/vulnerability-detection>/s/<enabled>yes/<enabled>no/' /var/ossec/etc/ossec.conf
+        # Keeps every event, also those that raise no alert: what "trace" looks through.
+        sed -i 's/<logall_json>no/<logall_json>yes/' /var/ossec/etc/ossec.conf
         install -m 660 -o wazuh -g wazuh "$3" /var/ossec/etc/rules/nixguard_ar_rules.xml
         /var/ossec/bin/wazuh-analysisd -t
         /var/ossec/bin/wazuh-control start
@@ -44,6 +46,11 @@ for line in open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors=
         print(alert["rule"]["id"], alert["data"]["nixguard"]["reason"])
 PY
         ;;
+    trace) # <text>: where a result went missing
+        echo "in archives.json: $(grep -c -- "$2" /var/ossec/logs/archives/archives.json) of $(wc -l < /var/ossec/logs/archives/archives.json) events"
+        grep -- "$2" /var/ossec/logs/archives/archives.json | tail -3 | cut -c1-900
+        grep -o '"location":"[^"]*"' /var/ossec/logs/archives/archives.json | sort | uniq -c | sort -rn | head -12
+        grep -v INFO /var/ossec/logs/ossec.log | tail -12 ;;
     echo) # a service on this VM that is not Wazuh: what an isolated machine must not reach
         exec python3 -c 'import socketserver
 class Echo(socketserver.StreamRequestHandler):

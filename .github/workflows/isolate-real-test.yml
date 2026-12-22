@@ -96,6 +96,7 @@ jobs:
           echo "WAZUH_MANAGER='$name' && WAZUH_AGENT_NAME='ci-mac'" > /tmp/wazuh_envs
           sudo installer -pkg agent.pkg -target /
           for n in release isolate; do sudo install -m 750 -o root -g wazuh "mac/active-response/nixguard-$n-host.sh" /Library/Ossec/active-response/bin/; done
+          echo logcollector.debug=2 | sudo tee -a /Library/Ossec/etc/local_internal_options.conf >/dev/null
           sudo /Library/Ossec/bin/wazuh-control start
       - name: Isolate and release this machine
         timeout-minutes: 30
@@ -105,4 +106,8 @@ jobs:
         run: sudo --preserve-env=NIXGUARD_TEST_VM python3 tests/real/isolate_real.py "$MANAGER_IP" ci-mac
       - name: The agent's log
         if: always()
-        run: sudo tail -40 /Library/Ossec/logs/ossec.log
+        run: |
+          sudo grep logcollector /Library/Ossec/logs/ossec.log | grep -v "'last'\|'df'\|'netstat" | cut -c1-300 | head -60
+          sudo grep logcollector /Library/Ossec/logs/ossec.log | grep active-resp | cut -c1-300 | tail -20
+          pid=$(pgrep -x wazuh-logcollector); sudo lsof -p "$pid" | grep -i "log" | head; sudo ls -lie /Library/Ossec/logs/
+          sudo grep -v "syscheckd\|logcollector" /Library/Ossec/logs/ossec.log | tail -40

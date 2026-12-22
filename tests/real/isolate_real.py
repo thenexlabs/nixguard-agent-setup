@@ -189,8 +189,10 @@ def send(agent, script, *args):
     args = [run if a is None else a for a in args]
     answer = manager("send", agent, f"!{script}{SUFFIX}", json.dumps(args))
     started = time.time()
-    alert = wait(180, lambda: manager("alerts", run))
+    alert = wait(120, lambda: manager("alerts", run))
     print(f"         {script} {args}: {alert or 'no alert'} after {time.time() - started:.0f} s; manager said {answer[:160]}", flush=True)
+    if not alert:
+        print(manager("trace", run), flush=True)
     return run, alert
 
 
