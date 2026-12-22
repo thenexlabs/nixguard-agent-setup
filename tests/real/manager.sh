@@ -2,6 +2,7 @@
 # The Wazuh manager of the real-machine test (tests/real/isolate_real.py), inside a throwaway Linux VM on the test
 # machine. The only account it uses is the one every fresh Wazuh install ships with, on an API nobody else can reach.
 #   manager.sh install <version> <rules file>    manager.sh send <agent id> <script> <arguments as JSON>
+#   manager.sh scan <agent id>    manager.sh files    manager.sh seen <location> <text>
 #   manager.sh agent <name>   prints "<id> <status>"      manager.sh alerts <run id>   prints "<rule> <reason>" lines
 set -eu
 API=https://127.0.0.1:55000
@@ -46,6 +47,20 @@ for line in open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors=
         print(alert["rule"]["id"], alert["data"]["nixguard"]["reason"])
 PY
         ;;
+    scan) # <agent id>: look at the watched files now
+        api PUT "/syscheck?agents_list=$2" ;;
+    files) # one "<rule>\t<what happened>\t<path>" line for every alert about a file
+        python3 - <<'PY'
+import json
+for line in open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors="replace"):
+    if '"syscheck"' in line:
+        alert = json.loads(line)
+        if "path" in alert.get("syscheck", {}):
+            print(alert["rule"]["id"], alert["syscheck"].get("event"), alert["syscheck"]["path"], sep="\t")
+PY
+        ;;
+    seen) # <location> <text>: how many events from there hold the text
+        grep -F "\"location\":\"$2\"" /var/ossec/logs/archives/archives.json | grep -cF -- "$3" || true ;;
     trace) # <text>: where a result went missing
         echo "in archives.json: $(grep -c -- "$2" /var/ossec/logs/archives/archives.json) of $(wc -l < /var/ossec/logs/archives/archives.json) events"
         grep -- "$2" /var/ossec/logs/archives/archives.json | tail -3 | cut -c1-900

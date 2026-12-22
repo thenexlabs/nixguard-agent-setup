@@ -29,6 +29,32 @@ fi
 MANAGER_IP="$1"
 AGENT_NAME="$2"
 
+# What could not be downloaded; said at the end instead of a plain success.
+MISSED=()
+
+# <address> <file> <mode> <what is missing without it>. A failed download never leaves an empty file in place, and never
+# ends the setup.
+fetch() {
+    local tmp
+    tmp=$(mktemp)
+    if wget -q --tries=3 --timeout=30 -O "$tmp" "$1" && [ -s "$tmp" ] && { [[ "$2" != *.sh ]] || bash -n "$tmp"; } \
+        && sudo install -m "$3" -o root -g wazuh "$tmp" "$2"; then
+        rm -f "$tmp"
+    else
+        rm -f "$tmp"
+        echo "ERROR: could not download $1" >&2
+        MISSED+=("$(basename "$2"): $4")
+        return 1
+    fi
+}
+
+say_missed() {
+    [ "${#MISSED[@]}" -gt 0 ] || return 0
+    echo "WARNING: the NixGuard agent is installed, but the setup is not complete. Could not download:" >&2
+    printf '   - %s\n' "${MISSED[@]}" >&2
+    echo "   Check that this machine can reach raw.githubusercontent.com, then run the same command again." >&2
+}
+
 detect_distro_arch() {
     if [ -f /etc/os-release ]; then
         . /etc/os-release
@@ -176,22 +202,35 @@ EOF
     echo "Syscheck configuration completely hardened and rewritten."
 }
 
+# Before the old agent goes, so a machine without a connection keeps the agent it has.
+download_agent() {
+    local pkg url
+    case "$distro" in
+        debian|ubuntu|kali)
+            pkg="wazuh-agent_4.9.1-1_${arch}.deb"; url="https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/$pkg" ;;
+        centos|rhel|fedora)
+            pkg="wazuh-agent-4.9.1-1.${pkg_arch}.rpm"; url="https://packages.wazuh.com/4.x/yum/$pkg" ;;
+        *) echo "Error: Unsupported distribution: $distro" >&2; exit 1 ;;
+    esac
+    AGENT_PKG=$(mktemp -d)/$pkg
+    if ! wget -q --tries=3 --timeout=30 -O "$AGENT_PKG" "$url"; then
+        echo "ERROR: could not download the agent from packages.wazuh.com. The agent that was here, if any, is untouched." >&2
+        echo "Check the internet connection, then run the same command again." >&2
+        exit 1
+    fi
+}
+
 install_wazuh_agent() {
     echo "Target Private Cloud SOC IP: $MANAGER_IP"
     echo "Agent Name: $AGENT_NAME"
 
-    # STEP 1: DOWNLOAD AND INSTALL AGENT
-    if [ "$distro" = "debian" ] || [ "$distro" = "ubuntu" ] || [ "$distro" = "kali" ]; then
-        local deb_pkg="wazuh-agent_4.9.1-1_${arch}.deb"
-        sudo wget -q -O "$deb_pkg" "https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/${deb_pkg}"
-        sudo WAZUH_MANAGER="$MANAGER_IP" WAZUH_AGENT_NAME="$AGENT_NAME" WAZUH_AGENT_GROUP="default" DEBIAN_FRONTEND=noninteractive dpkg -i "$deb_pkg"
-        rm -f "$deb_pkg"
-    elif [ "$distro" = "centos" ] || [ "$distro" = "rhel" ] || [ "$distro" = "fedora" ]; then
-        local rpm_pkg="wazuh-agent-4.9.1-1.${pkg_arch}.rpm"
-        sudo wget -q -O "$rpm_pkg" "https://packages.wazuh.com/4.x/yum/${rpm_pkg}"
-        sudo WAZUH_MANAGER="$MANAGER_IP" WAZUH_AGENT_NAME="$AGENT_NAME" WAZUH_AGENT_GROUP="default" rpm -ihv "$rpm_pkg"
-        rm -f "$rpm_pkg"
+    # STEP 1: INSTALL AGENT
+    if [ "${AGENT_PKG##*.}" = deb ]; then
+        sudo WAZUH_MANAGER="$MANAGER_IP" WAZUH_AGENT_NAME="$AGENT_NAME" WAZUH_AGENT_GROUP="default" DEBIAN_FRONTEND=noninteractive dpkg -i "$AGENT_PKG"
+    else
+        sudo WAZUH_MANAGER="$MANAGER_IP" WAZUH_AGENT_NAME="$AGENT_NAME" WAZUH_AGENT_GROUP="default" rpm -ihv "$AGENT_PKG"
     fi
+    rm -rf "$(dirname "$AGENT_PKG")"
 
     fix_auditd
     configure_syscheck_and_enrollment
@@ -205,10 +244,7 @@ install_wazuh_agent() {
         local luksScriptUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/luks_check.sh"
         local luksScriptPath="/var/ossec/bin/luks_check.sh"
         
-        sudo wget -q -O "$luksScriptPath" "$luksScriptUrl" || true
-        if [ -f "$luksScriptPath" ]; then
-            sudo chmod 750 "$luksScriptPath"
-            sudo chown root:wazuh "$luksScriptPath"
+        if fetch "$luksScriptUrl" "$luksScriptPath" 750 "the disk encryption check your compliance standards ask for"; then
             (sudo crontab -l 2>/dev/null | grep -v "luks_check.sh" || true; echo "*/10 * * * * $luksScriptPath >/dev/null 2>&1") | sudo crontab -
             
             if ! sudo grep -q "/var/log/luks_status.log" "$conf"; then
@@ -219,83 +255,42 @@ install_wazuh_agent() {
 
     # SOC 2: local policy, so it checks this endpoint only.
     if [ "$SOC2" = true ]; then
-        if sudo wget -q -O /var/ossec/ruleset/sca/sca_soc2_linux.yml "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_linux.yml"; then
-            sudo chown root:wazuh /var/ossec/ruleset/sca/sca_soc2_linux.yml
-            sudo chmod 640 /var/ossec/ruleset/sca/sca_soc2_linux.yml
+        if fetch "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_linux.yml" /var/ossec/ruleset/sca/sca_soc2_linux.yml 640 "the SOC 2 checks"; then
             echo "Installed the NixGuard SOC 2 policy."
-        else
-            echo "WARNING: could not download the SOC 2 policy." >&2
         fi
     fi
 
     # Post-quantum readiness inventory (every Linux endpoint): read-only checks of TLS and SSH key exchange, legacy TLS
     # and RSA host key sizes, shown in NixGuard's PQC readiness panel. Local policy, so its commands may run.
-    if sudo wget -q -O /var/ossec/ruleset/sca/sca_pqc_linux.yml "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_pqc_linux.yml"; then
-        sudo chown root:wazuh /var/ossec/ruleset/sca/sca_pqc_linux.yml
-        sudo chmod 640 /var/ossec/ruleset/sca/sca_pqc_linux.yml
+    if fetch "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_pqc_linux.yml" /var/ossec/ruleset/sca/sca_pqc_linux.yml 640 "the post-quantum readiness checks"; then
         echo "Installed the NixGuard post-quantum readiness checks."
-    else
-        echo "WARNING: could not download the post-quantum readiness checks." >&2
     fi
 
     # STEP 3: ACTIVE RESPONSE SANDBOX SCRIPTS
     local arDir="/var/ossec/active-response/bin"
+    local base="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main"
     sudo mkdir -p "$arDir"
 
-    local rmThreatUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/remove-threat.sh"
-    sudo wget -q -O "$arDir/remove-threat.sh" "$rmThreatUrl" || true
-    if [ -f "$arDir/remove-threat.sh" ]; then
-        sudo chmod 750 "$arDir/remove-threat.sh"
-        sudo chown root:wazuh "$arDir/remove-threat.sh"
-    fi
+    fetch "$base/linux/active-response/remove-threat.sh" "$arDir/remove-threat.sh" 750 "removing malware NixGuard finds" || true
 
-    local remUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-remediate.sh"
-    sudo wget -q -O "$arDir/nixguard-remediate.sh" "$remUrl" || true
-    if [ -f "$arDir/nixguard-remediate.sh" ]; then
-        sudo chmod 750 "$arDir/nixguard-remediate.sh"
-        sudo chown root:wazuh "$arDir/nixguard-remediate.sh"
-    fi
+    fetch "$base/linux/active-response/nixguard-remediate.sh" "$arDir/nixguard-remediate.sh" 750 "blocking an attacker's address" || true
 
     # Removes a NixGuard IP block (run from the NixGuard app's Unblock).
-    local unblockUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-unblock-ip.sh"
-    sudo wget -q -O "$arDir/nixguard-unblock-ip.sh" "$unblockUrl" || true
-    if [ -f "$arDir/nixguard-unblock-ip.sh" ]; then
-        sudo chmod 750 "$arDir/nixguard-unblock-ip.sh"
-        sudo chown root:wazuh "$arDir/nixguard-unblock-ip.sh"
-    fi
+    fetch "$base/linux/active-response/nixguard-unblock-ip.sh" "$arDir/nixguard-unblock-ip.sh" 750 "unblocking an address" || true
 
     # Applies or undoes one named endpoint hardening fix (run from the NixGuard app's Hardening).
-    local hardenUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-harden.sh"
-    sudo wget -q -O "$arDir/nixguard-harden.sh" "$hardenUrl" || true
-    if [ -f "$arDir/nixguard-harden.sh" ]; then
-        sudo chmod 750 "$arDir/nixguard-harden.sh"
-        sudo chown root:wazuh "$arDir/nixguard-harden.sh"
-    fi
+    fetch "$base/linux/active-response/nixguard-harden.sh" "$arDir/nixguard-harden.sh" 750 "the fixes in the NixGuard app's Hardening view" || true
 
     # Upgrades one package and, when asked to heal, repairs why an upgrade failed (run from the NixGuard app).
-    local patchUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-patch.sh"
-    sudo wget -q -O "$arDir/nixguard-patch.sh" "$patchUrl" || true
-    if [ -f "$arDir/nixguard-patch.sh" ]; then
-        sudo chmod 750 "$arDir/nixguard-patch.sh"
-        sudo chown root:wazuh "$arDir/nixguard-patch.sh"
-    fi
+    fetch "$base/linux/active-response/nixguard-patch.sh" "$arDir/nixguard-patch.sh" 750 "installing security updates from the NixGuard app" || true
 
     # Runs one harmless attack drill so NixGuard can check what it detects (run from the NixGuard app's Drills).
-    local drillUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-drill.sh"
-    sudo wget -q -O "$arDir/nixguard-drill.sh" "$drillUrl" || true
-    if [ -f "$arDir/nixguard-drill.sh" ]; then
-        sudo chmod 750 "$arDir/nixguard-drill.sh"
-        sudo chown root:wazuh "$arDir/nixguard-drill.sh"
-    fi
+    fetch "$base/linux/active-response/nixguard-drill.sh" "$arDir/nixguard-drill.sh" 750 "the attack drills" || true
 
     # Cuts this host off the network except for its manager, and releases it again (run from the NixGuard app).
     local script
     for script in nixguard-release-host.sh nixguard-isolate-host.sh; do
-        sudo wget -q -O "$arDir/$script" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/$script" || true
-        if [ -f "$arDir/$script" ]; then
-            sudo chmod 750 "$arDir/$script"
-            sudo chown root:wazuh "$arDir/$script"
-        fi
+        fetch "$base/linux/active-response/$script" "$arDir/$script" 750 "isolating this machine when it is hacked" || true
     done
 
     # STEP 4: SERVICE RESTART & HEALTH CHECK
@@ -315,5 +310,7 @@ install_wazuh_agent() {
 detect_distro_arch
 release_if_isolated # before the first download, which an isolated host could not make
 install_bootstrap_dependencies
+download_agent
 uninstall_wazuh_agent
 install_wazuh_agent
+say_missed

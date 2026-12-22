@@ -22,6 +22,39 @@ $configPath = $ossecAgentPath + "\\ossec.conf"
 
 # Open PowerShell as an Administrator to run this script
 
+# What could not be downloaded or built; said at the end instead of a plain success.
+$script:missed = @()
+
+# Downloads one file, in three tries. $false, and nothing left behind, when it could not.
+function Get-NixGuardFile([string]$url, [string]$path) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    foreach ($try in 1..3) {
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $path -UseBasicParsing -ErrorAction Stop
+            if ((Get-Item -LiteralPath $path).Length -gt 0) { return $true }
+            $problem = 'the file is empty'
+        } catch { $problem = $_.Exception.Message }
+        if ($try -lt 3) { Start-Sleep -Seconds 3 }
+    }
+    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    Write-Warning "Could not download ${url}: $problem"
+    return $false
+}
+
+# Downloads one of NixGuard's programs and builds its .exe into the agent's folder. $what is what is missing without it.
+function Install-NixGuardProgram([string]$name, [string]$what) {
+    $source = Join-Path $env:TEMP "$name.py"
+    $built = Join-Path $env:TEMP "dist\$name.exe"
+    $target = Join-Path $destDir "$name.exe"
+    Remove-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
+    if (Get-NixGuardFile "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/$name.py" $source) {
+        py -m PyInstaller -F $source | Out-Host
+        if (Test-Path -LiteralPath $built) { Move-Item -LiteralPath $built -Destination $target -Force }
+        Remove-Item -Path (Join-Path $env:TEMP "$name.spec") -ErrorAction SilentlyContinue
+    }
+    if (-not (Test-Path -LiteralPath $target)) { $script:missed += "$name.exe: $what" }
+}
+
 # An isolated machine (nixguard-isolate-host.exe) must be released before its agent goes: afterwards nobody could tell it
 # to. Its own scheduled task would still release it at the end of its time. Says nothing if it is not isolated.
 function Invoke-ReleaseIfIsolated {
@@ -102,6 +135,12 @@ function Uninstall-WazuhAgent {
 
 # --- Run the function ---
 Invoke-ReleaseIfIsolated
+# The installer comes first, so a machine without a connection keeps the agent it has.
+if (-not (Get-NixGuardFile "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.9.1-1.msi" "${env:tmp}\wazuh-agent")) {
+    Write-Host "ERROR: could not download the agent from packages.wazuh.com. The agent that was here, if any, is untouched." -ForegroundColor Red
+    Write-Host "Check the internet connection, then run the same command again."
+    exit 1
+}
 Uninstall-WazuhAgent
 
 # Kill the cached file
@@ -123,8 +162,6 @@ $maxRetries = 4
 $retryCount = 0
 
 do {
-    Invoke-WebRequest -Uri https://packages.wazuh.com/4.x/windows/wazuh-agent-4.9.1-1.msi -OutFile "${env:tmp}\wazuh-agent"
-
     $workingCommand = "msiexec.exe /i `"`${env:tmp}\wazuh-agent`" /q WAZUH_MANAGER='$ipAddress' WAZUH_REGISTRATION_SERVER='$ipAddress' WAZUH_AGENT_NAME='$agentName'"
 
     $wazuhInstaller = Start-Process powershell.exe -ArgumentList "-ExecutionPolicy Bypass -NoProfile -Command `"$workingCommand`"" -PassThru -Wait
@@ -151,6 +188,10 @@ while (-not $fileExists) {
         $fileExists = $true
         Write-Host "."
     } else {
+        if ($counter -ge 60) {
+            Write-Host "ERROR: the agent did not install: $configPath is not there after 3 minutes. Run the same command again." -ForegroundColor Red
+            exit 1
+        }
         Write-Host ".."
         Start-Sleep -Seconds 3
     }
@@ -177,17 +218,8 @@ Set-Content -Path $configPath -Value $config
         
         # Download the PowerShell check script from GitHub ---
         Write-Host "Downloading BitLocker check script from $bitlockerScriptUrl..."
-        try {
-            if (-not (Test-Path $wazuhAgentPath)) {
-                New-Item -Path $wazuhAgentPath -ItemType Directory -Force | Out-Null
-            }
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri $bitlockerScriptUrl -OutFile $destinationScriptPath -UseBasicParsing
-            Write-Host "Successfully downloaded BitLocker check script to '$destinationScriptPath'."
-        }
-        catch {
-            Write-Error "CRITICAL: Failed to download the BitLocker script from GitHub. Error: $($_.Exception.Message)"
-            exit 1 
+        if (-not (Get-NixGuardFile $bitlockerScriptUrl $destinationScriptPath)) {
+            $script:missed += "bitlocker_check.ps1: the disk encryption check your compliance standards ask for"
         }
 
         # --- CREATE A RELIABLE, REPEATING SCHEDULED TASK ---
@@ -262,9 +294,9 @@ if ($soc2) {
     try {
         $scaDir = Join-Path $ossecAgentPath "ruleset\sca"
         if (-not (Test-Path $scaDir)) { New-Item -Path $scaDir -ItemType Directory -Force | Out-Null }
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_windows.yml" -OutFile (Join-Path $scaDir "sca_soc2_windows.yml") -UseBasicParsing
-        Write-Host "Installed the NixGuard SOC 2 policy." -ForegroundColor Green
+        if (Get-NixGuardFile "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_windows.yml" (Join-Path $scaDir "sca_soc2_windows.yml")) {
+            Write-Host "Installed the NixGuard SOC 2 policy." -ForegroundColor Green
+        } else { $script:missed += "sca_soc2_windows.yml: the SOC 2 checks" }
     }
     catch {
         Write-Warning "Could not install the SOC 2 policy: $($_.Exception.Message)"
@@ -441,10 +473,14 @@ $pythonUrl = "https://www.python.org/ftp/python/3.12.4/python-3.12.4-amd64.exe"
 $pythonInstallerPath = Join-Path -Path $env:TEMP -ChildPath "python-installer.exe"
 
 # Download the Python installer
-Invoke-WebRequest -Uri $pythonUrl -OutFile $pythonInstallerPath
+if (-not (Get-NixGuardFile $pythonUrl $pythonInstallerPath)) {
+    $script:missed += "Python: Windows needs it to build the programs below (python.org could not be reached)"
+}
 
 # Run the Python installer
-Start-Process -FilePath $pythonInstallerPath -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0" -Wait
+if (Test-Path -LiteralPath $pythonInstallerPath) {
+    Start-Process -FilePath $pythonInstallerPath -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0" -Wait
+}
 
 # Start a new PowerShell session to install PyInstaller
 py -m pip install pyinstaller
@@ -452,78 +488,21 @@ py -m pip install pyinstaller
 # Define the destination directory
 $destDir = "C:\Program Files (x86)\ossec-agent\active-response\bin"
 
-# 1. Download and Compile the remove-threat.py script
-# FIXED: Added /active-response/ subfolder to the direct raw URL
-$removeThreatUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/remove-threat.py"
-$removeThreatPath = Join-Path -Path $env:TEMP -ChildPath "remove-threat.py"
-Invoke-WebRequest -Uri $removeThreatUrl -OutFile $removeThreatPath
-
 Set-Location -Path $env:TEMP
-Invoke-Expression -Command "py -m PyInstaller -F $removeThreatPath"
-
-$exePath = Join-Path -Path $env:TEMP -ChildPath "dist\remove-threat.exe"
-Move-Item -Path $exePath -Destination $destDir
-
-$specPath = Join-Path -Path $env:TEMP -ChildPath "remove-threat.spec"
-Remove-Item -Path $specPath -ErrorAction SilentlyContinue
-
-# --- FIX #2: Download and Compile the nixguard-remediate.py Active Response Script ---
-Write-Host "Downloading and compiling NixGuard Active Response remediation script..."
-# FIXED: Added /active-response/ subfolder to the direct raw URL
-$remediateUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-remediate.py"
-$remediatePath = Join-Path -Path $env:TEMP -ChildPath "nixguard-remediate.py"
-Invoke-WebRequest -Uri $remediateUrl -OutFile $remediatePath
-
-Invoke-Expression -Command "py -m PyInstaller -F $remediatePath"
-
-$remediateExePath = Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-remediate.exe"
-Move-Item -Path $remediateExePath -Destination $destDir -Force
-
-$remediateSpecPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-remediate.spec"
-Remove-Item -Path $remediateSpecPath -ErrorAction SilentlyContinue
-
-# nixguard-unblock-ip.exe removes a NixGuard IP block (run from the NixGuard app's Unblock)
-$unblockUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-unblock-ip.py"
-$unblockPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-unblock-ip.py"
-Invoke-WebRequest -Uri $unblockUrl -OutFile $unblockPath -UseBasicParsing
-Invoke-Expression -Command "py -m PyInstaller -F $unblockPath"
-Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-unblock-ip.exe") -Destination $destDir -Force
-Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-unblock-ip.spec") -ErrorAction SilentlyContinue
-
-# nixguard-encryption.exe checks, or turns back on, BitLocker protection of the system drive (run from a NixGuard fix plan)
-$encryptionUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-encryption.py"
-$encryptionPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-encryption.py"
-Invoke-WebRequest -Uri $encryptionUrl -OutFile $encryptionPath -UseBasicParsing
-Invoke-Expression -Command "py -m PyInstaller -F $encryptionPath"
-Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-encryption.exe") -Destination $destDir -Force
-Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-encryption.spec") -ErrorAction SilentlyContinue
-
-# nixguard-protection.exe checks, or turns back on, Defender real-time protection and Windows Firewall (run from a NixGuard fix plan)
-$protectionUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-protection.py"
-$protectionPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-protection.py"
-Invoke-WebRequest -Uri $protectionUrl -OutFile $protectionPath -UseBasicParsing
-Invoke-Expression -Command "py -m PyInstaller -F $protectionPath"
-Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-protection.exe") -Destination $destDir -Force
-Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-protection.spec") -ErrorAction SilentlyContinue
-
-# nixguard-harden.exe applies or undoes one NixGuard hardening fix (run from the NixGuard app's Hardening view). The .exe
-# only checks its input and starts nixguard-harden.ps1, which sits next to it and does the work.
-$hardenUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-harden"
-$hardenPath = Join-Path -Path $env:TEMP -ChildPath "nixguard-harden.py"
-Invoke-WebRequest -Uri "$hardenUrl.py" -OutFile $hardenPath -UseBasicParsing
-Invoke-WebRequest -Uri "$hardenUrl.ps1" -OutFile (Join-Path -Path $destDir -ChildPath "nixguard-harden.ps1") -UseBasicParsing
-Invoke-Expression -Command "py -m PyInstaller -F $hardenPath"
-Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\nixguard-harden.exe") -Destination $destDir -Force
-Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "nixguard-harden.spec") -ErrorAction SilentlyContinue
-
-# nixguard-isolate-host.exe cuts this machine off the network except for its manager, nixguard-release-host.exe ends it (both run from the NixGuard app)
-foreach ($name in @('nixguard-release-host', 'nixguard-isolate-host')) {
-    $source = Join-Path -Path $env:TEMP -ChildPath "$name.py"
-    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/$name.py" -OutFile $source -UseBasicParsing
-    py -m PyInstaller -F $source
-    Move-Item -Path (Join-Path -Path $env:TEMP -ChildPath "dist\$name.exe") -Destination $destDir -Force
-    Remove-Item -Path (Join-Path -Path $env:TEMP -ChildPath "$name.spec") -ErrorAction SilentlyContinue
-}
+Write-Host "Downloading and building NixGuard's programs..."
+Install-NixGuardProgram 'remove-threat' 'removing malware NixGuard finds'
+Install-NixGuardProgram 'nixguard-remediate' "blocking an attacker's address"
+Install-NixGuardProgram 'nixguard-unblock-ip' 'unblocking an address'
+# Checks, or turns back on, BitLocker, Defender and Windows Firewall (run from a NixGuard fix plan)
+Install-NixGuardProgram 'nixguard-encryption' 'turning BitLocker back on'
+Install-NixGuardProgram 'nixguard-protection' 'turning Defender and Windows Firewall back on'
+# The .exe only checks its input and starts nixguard-harden.ps1, which sits next to it and does the work.
+if (Get-NixGuardFile "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/nixguard-harden.ps1" (Join-Path $destDir "nixguard-harden.ps1")) {
+    Install-NixGuardProgram 'nixguard-harden' "the fixes in the NixGuard app's Hardening view"
+} else { $script:missed += "nixguard-harden: the fixes in the NixGuard app's Hardening view" }
+# Cuts this machine off the network except for its manager, and ends it (both run from the NixGuard app)
+Install-NixGuardProgram 'nixguard-release-host' 'ending the isolation of this machine'
+Install-NixGuardProgram 'nixguard-isolate-host' 'isolating this machine when it is hacked'
 
 # Clean up PyInstaller build directories
 $distDir = Join-Path -Path $env:TEMP -ChildPath "dist"
@@ -531,13 +510,15 @@ $buildDir = Join-Path -Path $env:TEMP -ChildPath "build"
 Remove-Item -Path $distDir -Recurse -ErrorAction SilentlyContinue
 Remove-Item -Path $buildDir -Recurse -ErrorAction SilentlyContinue
 
-Write-Host "Virus threat response and remediation configurations added successfully."
-
 ###########################################################################################
-
-Write-Host "NixGuard agent setup successfully."
 
 # Start Wazuh agent
 Start-Process -FilePath "NET" -ArgumentList "START WazuhSvc"
 
-Write-Host "NixGuard agent started successfully."
+if ($script:missed.Count -gt 0) {
+    Write-Host "WARNING: the NixGuard agent is installed, but the setup is not complete. Missing:" -ForegroundColor Yellow
+    $script:missed | ForEach-Object { Write-Host "   - $_" }
+    Write-Host "Check that this machine can reach raw.githubusercontent.com, python.org and pypi.org, then run the same command again."
+} else {
+    Write-Host "NixGuard agent set up and started successfully." -ForegroundColor Green
+}

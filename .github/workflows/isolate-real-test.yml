@@ -1,14 +1,17 @@
-name: Isolate a real machine
+name: Set up and isolate a real machine
 # Cuts GitHub's own throwaway machines (free for this public repository) off the network and brings them back, with a real
 # Wazuh agent on the machine and a real Wazuh manager in a Linux VM on it. No NixGuard server is contacted, and there is
-# no secret here. What it checks: tests/real/isolate_real.py.
+# no secret here. What it checks:
+# tests/real/isolate_real.py, tests/real/mac_files_real.py and tests/real/setup-offline.sh.
 on:
   pull_request:
-    paths: ['linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', 'mac/agent-automatic-setup.sh', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
+    paths: ['linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', '*/agent-automatic-setup.*', 'mac/config/**', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
 env:
+  # The setup scripts download the rest from main. Here they get this branch's files instead.
+  HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
   MANAGER_VERSION: 4.9.2
   LIMA_VERSION: 2.3.1
   LIMA_SHA256: 56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf
@@ -20,6 +23,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Restart while isolated, manager gone, agent deleted
         run: bash tests/real/linux-restart.sh
+  failed-downloads:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, os: linux, root: /var/ossec }
+          - { runner: macos-15-intel, os: mac, root: /Library/Ossec }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: The whole setup, then with downloads blocked
+        run: bash tests/real/setup-offline.sh ${{ matrix.os }} ${{ matrix.root }}
   windows:
     runs-on: windows-2025
     timeout-minutes: 45
@@ -50,21 +66,23 @@ jobs:
           $ip = ((wsl -d Ubuntu-24.04 -u root -e hostname -I) -split ' ')[0].Trim()
           "MANAGER_IP=$ip" >> $env:GITHUB_ENV
           "manager at $ip"
-      - name: Install the agent customers get, and the two programs built as setup builds them
+      - name: Set up this machine as a customer does
         run: |
           $name = $env:MANAGER_IP.Replace('.', '-') + '.nip.io'
           Resolve-DnsName $name -Type A | Out-String
-          Invoke-WebRequest https://packages.wazuh.com/4.x/windows/wazuh-agent-4.9.1-1.msi -OutFile $env:TEMP\agent.msi
-          Start-Process msiexec.exe -Wait -ArgumentList '/i', "$env:TEMP\agent.msi", '/q', "WAZUH_MANAGER=$name", 'WAZUH_AGENT_NAME=ci-windows'
-          python -m pip install -q pyinstaller
-          foreach ($n in 'nixguard-release-host', 'nixguard-isolate-host') {
-            python -m PyInstaller -F --distpath $env:TEMP\dist --workpath $env:TEMP\build --specpath $env:TEMP "windows/active-response/$n.py" 2>$null
-            Copy-Item "$env:TEMP\dist\$n.exe" 'C:\Program Files (x86)\ossec-agent\active-response\bin\'
+          $setup = "$env:RUNNER_TEMP\setup.ps1"
+          (Get-Content windows/agent-automatic-setup.ps1 -Raw).Replace('/nixguard-agent-setup/main/', "/nixguard-agent-setup/$env:HEAD/") | Set-Content $setup
+          # Windows PowerShell, because that is what customers have.
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setup -agentName ci-windows -ipAddress $name -requiresEncryption -soc2 *>&1 | Tee-Object setup.log | Select-Object -Last 60
+          $bin = 'C:\Program Files (x86)\ossec-agent\active-response\bin'
+          Get-ChildItem $bin
+          foreach ($n in 'remove-threat', 'nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-harden', 'nixguard-release-host', 'nixguard-isolate-host') {
+            if (-not (Test-Path "$bin\$n.exe")) { throw "the setup did not install $n.exe" }
           }
-          Get-ChildItem 'C:\Program Files (x86)\ossec-agent\active-response\bin\'
+          if (-not (Select-String -Path setup.log -SimpleMatch 'set up and started successfully')) { throw 'the setup did not say that it worked' }
           # An allow rule that is there anyway: isolation has to win over it.
           New-NetFirewallRule -DisplayName 'CI listener' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8099 | Out-Null
-          Start-Service WazuhSvc
+          Get-Service WazuhSvc
       - name: Isolate and release this machine
         run: |
           $env:NIXGUARD_TEST_VM = '["wsl.exe","-d","Ubuntu-24.04","-u","root","-e","bash","-s"]'
@@ -72,9 +90,23 @@ jobs:
       - name: The agent's log
         if: always()
         run: Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.log' -Tail 40
+      - name: The setup again, with NixGuard's downloads blocked, then without the agent's installer
+        run: |
+          $setup = "$env:RUNNER_TEMP\setup.ps1"
+          $hosts = 'C:\Windows\System32\drivers\etc\hosts'
+          function Set-Up { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setup -agentName ci-windows -ipAddress 127.0.0.1 *>&1 | Out-String -Width 300 }
+          Add-Content $hosts "`r`n127.0.0.1 raw.githubusercontent.com"; ipconfig /flushdns | Out-Null
+          $said = Set-Up; $said.Substring([Math]::Max(0, $said.Length - 3000))
+          if ($LASTEXITCODE -or $said -notmatch 'setup is not complete' -or $said -notmatch 'nixguard-isolate-host.exe: isolating' -or $said -match 'started successfully') { throw 'the setup hid what is missing' }
+          Start-Sleep 5; if ((Get-Service WazuhSvc).Status -ne 'Running') { throw 'the agent does not run' }
+          Add-Content $hosts "`r`n127.0.0.1 packages.wazuh.com"; ipconfig /flushdns | Out-Null
+          $said = Set-Up; $said
+          if ($LASTEXITCODE -ne 1 -or $said -notmatch 'could not download the agent') { throw 'the setup did not stop' }
+          if ((Get-Service WazuhSvc).Status -ne 'Running') { throw 'the old agent is gone' }
+          exit 0
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 100
+    timeout-minutes: 160
     steps:
       - uses: actions/checkout@v4
       - name: Start a Wazuh manager in a Linux VM (Lima)
@@ -99,16 +131,20 @@ jobs:
         run: |
           name="$(tr . - <<< "$MANAGER_IP").nip.io"
           dscacheutil -q host -a name "$name"
-          # The whole setup script, which downloads the rest from main; then this branch's versions of the two scripts.
-          sudo bash mac/agent-automatic-setup.sh "$name" ci-mac
-          for n in release isolate; do
-            f="nixguard-$n-host.sh"
-            sudo cmp "mac/active-response/$f" "/Library/Ossec/active-response/bin/$f" || echo "$f differs from main"
-            sudo install -m 750 -o root -g wazuh "mac/active-response/$f" /Library/Ossec/active-response/bin/
-          done
+          sudo python3 tests/real/mac_files_real.py before
+          sed "s#/nixguard-agent-setup/main/#/nixguard-agent-setup/$HEAD/#" mac/agent-automatic-setup.sh > /tmp/setup.sh
+          sudo bash /tmp/setup.sh "$name" ci-mac --requires-encryption --soc2 | tee setup.log
+          grep -q 'setup complete and running' setup.log
+          for n in release isolate; do sudo cmp mac/active-response/nixguard-$n-host.sh /Library/Ossec/active-response/bin/nixguard-$n-host.sh; done
           sudo ls -l /Library/Ossec/active-response/bin/
           sudo tail -12 /Library/Ossec/etc/ossec.conf
+      - name: What the manager hears about this Mac's files
+        timeout-minutes: 60
+        env:
+          NIXGUARD_TEST_VM: '["sudo","-u","runner","-H","/Users/runner/lima/bin/limactl","shell","--workdir","/","vm","sudo","bash","-s"]'
+        run: sudo --preserve-env=NIXGUARD_TEST_VM python3 tests/real/mac_files_real.py ci-mac
       - name: Isolate and release this machine
+        if: success() || failure()
         timeout-minutes: 30
         env:
           # As root, because macOS keeps other programs away from the local network. Lima itself refuses to run as root.
