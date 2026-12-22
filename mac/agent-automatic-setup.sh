@@ -56,7 +56,58 @@ FILEVAULT_SCRIPT_URL="${REPO_BASE_URL}/active-response/filevault_check.sh"
 SOC2_POLICY_URL="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_macos.yml"
 
 FIM_CONF_URL="${REPO_BASE_URL}/config/fim.conf"
-FILEVAULT_CONF_URL="${REPO_BASE_URL}/config/filevault.conf"
+
+# --- Downloads ---
+# What could not be downloaded or done; said at the end instead of a green tick.
+MISSED=()
+
+# <address> <file> <mode> <what is missing without it>. A failed download never leaves a half-written file or an error
+# page in place, and never ends the setup.
+fetch() {
+    local tmp
+    tmp=$(mktemp)
+    if curl -fsSL --retry 3 --retry-delay 2 -o "$tmp" "$1" && [ -s "$tmp" ] && { [[ "$2" != *.sh ]] || bash -n "$tmp"; } \
+        && install -m "$3" -o root -g wazuh "$tmp" "$2"; then
+        rm -f "$tmp"
+    else
+        rm -f "$tmp"
+        echo "ERROR: could not download $1" >&2
+        MISSED+=("$(basename "$2"): $4")
+        return 1
+    fi
+}
+
+# Before the old agent goes, so a Mac without a connection keeps the agent it has.
+download_agent() {
+    local arch
+    arch=$(uname -m)
+    case "$arch" in
+        x86_64) WAZUH_PKG_URL=$WAZUH_PKG_URL_INTEL ;;
+        arm64) WAZUH_PKG_URL=$WAZUH_PKG_URL_ARM ;;
+        *) echo "Error: Unsupported architecture: $arch" >&2; exit 1 ;;
+    esac
+    AGENT_PKG=$(mktemp -d)/wazuh-agent.pkg
+    echo "Downloading the agent..."
+    if ! curl -fsSL --retry 3 --retry-delay 2 -o "$AGENT_PKG" "$WAZUH_PKG_URL"; then
+        echo "ERROR: could not download the agent from packages.wazuh.com. Nothing on this Mac was changed." >&2
+        echo "Check the internet connection, then run the same command again." >&2
+        exit 1
+    fi
+}
+
+say_result() {
+    if [ "${#MISSED[@]}" -gt 0 ]; then
+        echo "⚠️  The NixGuard agent is installed, but the setup is not complete:"
+        printf '   - %s\n' "${MISSED[@]}"
+        echo "   If a download failed, check that this Mac can reach raw.githubusercontent.com. Then run the same command again."
+    else
+        echo "✅ NixGuard agent setup complete and running."
+    fi
+    echo "One switch only you can turn on: macOS hides Downloads from every security tool until you allow it."
+    echo "   System Settings > Privacy & Security > Full Disk Access > +, then press Command-Shift-G and paste"
+    echo "   /Library/Ossec/bin/wazuh-syscheckd"
+    echo "   Without it NixGuard still watches everything else on this Mac."
+}
 
 
 # --- 4. Uninstall Existing Agent (for Idempotency) ---
@@ -97,23 +148,19 @@ uninstall_wazuh_agent() {
 # --- 5. Install New Agent and Register via API ---
 install_and_register_agent() {
     echo "--- Installing and Registering Wazuh Agent ---"
-    ARCH=$(uname -m)
-    if [ "$ARCH" == "x86_64" ]; then WAZUH_PKG_URL=$WAZUH_PKG_URL_INTEL;
-    elif [ "$ARCH" == "arm64" ]; then WAZUH_PKG_URL=$WAZUH_PKG_URL_ARM;
-    else echo "Error: Unsupported architecture: $ARCH" >&2; exit 1; fi
-    curl -Lo "/tmp/wazuh-agent.pkg" "$WAZUH_PKG_URL"
     
     WAZUH_AGENT_NAME="${AGENT_NAME}" WAZUH_GROUP="${GROUP_LABEL}" \
-    installer -pkg "/tmp/wazuh-agent.pkg" -target /
+    installer -pkg "$AGENT_PKG" -target /
     
-    rm -f "/tmp/wazuh-agent.pkg"
+    rm -rf "$(dirname "$AGENT_PKG")"
     echo "Agent package installed."
 
     echo "Registering agent '${AGENT_NAME}' with manager..."
-    set +e
-    /Library/Ossec/bin/agent-auth -m "${MANAGER_IP}" -A "${AGENT_NAME}"
-    set -e
-    echo "Agent successfully registered."
+    if /Library/Ossec/bin/agent-auth -m "${MANAGER_IP}" -A "${AGENT_NAME}"; then
+        echo "Agent successfully registered."
+    else
+        MISSED+=("registration: this Mac could not register with $MANAGER_IP; it needs to reach ports 1514 and 1515 there")
+    fi
 }
 
 # --- 6. Apply Custom FIM and Log Collection Configuration ---
@@ -138,10 +185,13 @@ configure_ossec_conf() {
     fi
     echo "Configuration file found and is not empty."
 
-    echo "Applying File Integrity Monitoring (FIM) rules by downloading config..."
-    curl -fsS "$FIM_CONF_URL" >> "$ossecConfPath" || echo "Warning: FIM config not available; keeping the default." >&2
-    
-    echo "Custom FIM configuration applied successfully."
+    # What NixGuard watches on a Mac: start-up items, AI tools' settings, programs in Downloads. The file says it all.
+    local list="/Library/Ossec/etc/nixguard-fim.conf"
+    if fetch "$FIM_CONF_URL" "$list" 640 "NixGuard's list of watched folders; only the system's own folders are watched"; then
+        cat "$list" >> "$ossecConfPath"
+        rm -f "$list"
+        echo "Added NixGuard's list of watched folders."
+    fi
 }
 
 # --- NEW: CPU/IO Performance Optimization Function (macOS) ---
@@ -149,10 +199,14 @@ optimize_syscheck_performance() {
     echo "--- Optimizing Syscheck (FIM) performance to prevent high CPU/IO usage ---"
     local ossecConfPath="/Library/Ossec/etc/ossec.conf"
     
+    # The agent's own folders too: with file numbers (inodes) it reports even /bin/bash as changed at every look, because
+    # it can't hold the long ones of macOS. A changed file still shows by its hash.
+    perl -i -pe 's|<directories([^>]*)>|<directories$1 check_inode="no">| unless /check_inode/' "$ossecConfPath"
+    # -0 and no g: only the first <syscheck> block (the agent's own), not the one NixGuard adds.
     # Use perl for robust, cross-platform in-place XML manipulation (bypasses macOS sed quirks)
-    perl -i -pe 's|<syscheck>|<syscheck>\n    <max_eps>50</max_eps>\n    <frequency>43200</frequency>\n    <process_priority>10</process_priority>\n    <sleep>20</sleep>\n    <scan_on_start>no</scan_on_start>|g' "$ossecConfPath"
-    perl -i -pe 's|</syscheck>|    <nodiff>/bin</nodiff>\n    <nodiff>/sbin</nodiff>\n    <nodiff>/usr/bin</nodiff>\n    <nodiff>/usr/sbin</nodiff>\n  </syscheck>|g' "$ossecConfPath"
-    perl -i -pe 's|</syscheck>|    <ignore type="sregex">node_modules</ignore>\n    <ignore type="sregex">\\.git</ignore>\n    <ignore type="sregex">Library/Caches</ignore>\n    <ignore type="sregex">/private/var/folders</ignore>\n  </syscheck>|g' "$ossecConfPath"
+    perl -0 -i -pe 's|<syscheck>|<syscheck>\n    <max_eps>50</max_eps>\n    <frequency>43200</frequency>\n    <process_priority>10</process_priority>\n    <scan_on_start>no</scan_on_start>|' "$ossecConfPath"
+    perl -0 -i -pe 's|</syscheck>|    <nodiff>/bin</nodiff>\n    <nodiff>/sbin</nodiff>\n    <nodiff>/usr/bin</nodiff>\n    <nodiff>/usr/sbin</nodiff>\n  </syscheck>|' "$ossecConfPath"
+    perl -0 -i -pe 's|</syscheck>|    <ignore type="sregex">node_modules</ignore>\n    <ignore type="sregex">\\.git</ignore>\n    <ignore type="sregex">Library/Caches</ignore>\n    <ignore type="sregex">/private/var/folders</ignore>\n  </syscheck>|' "$ossecConfPath"
     
     echo "Syscheck performance optimized."
 }
@@ -162,42 +216,17 @@ install_ar_script() {
     echo "--- Installing Active Response scripts for threat remediation ---"
     local destDir="/Library/Ossec/active-response/bin"
     mkdir -p "$destDir"
-    
-    # 1. Download remove-threat.sh
-    local removeThreatPath="$destDir/remove-threat.sh"
-    curl -Lo "$removeThreatPath" "$AR_SCRIPT_URL"
-    chmod 750 "$removeThreatPath"
-    chown root:wazuh "$removeThreatPath"
-    
-    # 2. Download and Configure the nixguard-remediate.sh Active Response Script
-    local remediatePath="$destDir/nixguard-remediate.sh"
-    curl -Lo "$remediatePath" "$REMEDIATE_SCRIPT_URL"
-    chmod 750 "$remediatePath"
-    chown root:wazuh "$remediatePath"
 
-    # 3. nixguard-unblock-ip.sh removes a NixGuard IP block (run from the NixGuard app's Unblock)
-    local unblockPath="$destDir/nixguard-unblock-ip.sh"
-    curl -Lo "$unblockPath" "$UNBLOCK_SCRIPT_URL"
-    chmod 750 "$unblockPath"
-    chown root:wazuh "$unblockPath"
-
-    # 4. nixguard-harden.sh applies or undoes one NixGuard hardening fix (run from the NixGuard app's Hardening view)
-    local hardenPath="$destDir/nixguard-harden.sh"
-    curl -Lo "$hardenPath" "$HARDEN_SCRIPT_URL"
-    chmod 750 "$hardenPath"
-    chown root:wazuh "$hardenPath"
-
-    # 5. nixguard-isolate-host.sh cuts this Mac off the network except for its manager, nixguard-release-host.sh ends it
-    # (both run from the NixGuard app)
+    fetch "$AR_SCRIPT_URL" "$destDir/remove-threat.sh" 750 "removing malware NixGuard finds" || true
+    fetch "$REMEDIATE_SCRIPT_URL" "$destDir/nixguard-remediate.sh" 750 "blocking an attacker's address" || true
+    fetch "$UNBLOCK_SCRIPT_URL" "$destDir/nixguard-unblock-ip.sh" 750 "unblocking an address" || true
+    fetch "$HARDEN_SCRIPT_URL" "$destDir/nixguard-harden.sh" 750 "the fixes in the NixGuard app's Hardening view" || true
+    # Cuts this Mac off the network except for its manager, and ends it (both run from the NixGuard app).
     local script
     for script in nixguard-release-host.sh nixguard-isolate-host.sh; do
-        if curl -fLo "$destDir/$script" "${REPO_BASE_URL}/active-response/$script"; then
-            chmod 750 "$destDir/$script"
-            chown root:wazuh "$destDir/$script"
-        else
-            echo "Warning: could not download $script; NixGuard cannot isolate this Mac until it is installed." >&2
-        fi
+        fetch "${REPO_BASE_URL}/active-response/$script" "$destDir/$script" 750 "isolating this Mac when it is hacked" || true
     done
+    command -v jq >/dev/null 2>&1 || MISSED+=("jq: blocking an address and removing malware need this program (macOS 15 and later have it; before that: brew install jq)")
 
     echo "Active Response scripts installed."
 }
@@ -219,9 +248,7 @@ install_filevault_monitoring() {
     local plistPath="/Library/LaunchDaemons/com.nixguard.filevaultcheck.plist"
     local ossecConfPath="/Library/Ossec/etc/ossec.conf"
 
-    curl -Lo "$scriptPath" "$FILEVAULT_SCRIPT_URL"
-    chmod 750 "$scriptPath"
-    chown root:wazuh "$scriptPath"
+    fetch "$FILEVAULT_SCRIPT_URL" "$scriptPath" 750 "the disk encryption check your compliance standards ask for" || return 0
 
     LAUNCHD_PLIST="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
@@ -267,6 +294,7 @@ install_soc2_policy() {
     else
         [ -z "$tmp" ] || rm -f "$tmp" || true
         echo "WARNING: could not install the SOC 2 policy." >&2
+        MISSED+=("sca_soc2_macos.yml: the SOC 2 checks")
     fi
 }
 
@@ -295,6 +323,7 @@ trap cleanup_on_failure ERR
 echo "Starting NixGuard Agent Setup for macOS..."
 
 release_if_isolated
+download_agent
 uninstall_wazuh_agent
 install_and_register_agent
 configure_ossec_conf
@@ -323,9 +352,14 @@ fi
 configure_manager_ip
 
 echo "--- Restarting Wazuh Agent to apply all changes ---"
-/Library/Ossec/bin/wazuh-control restart
+# By macOS itself, as after a restart of the Mac. Started from Terminal, the agent would have Terminal's rights: it would
+# see Downloads now and lose it at the next restart.
+/Library/Ossec/bin/wazuh-control stop >/dev/null 2>&1 || true
+launchctl kickstart -k system/com.wazuh.agent || true
+for _ in $(seq 20); do sleep 3; ! pgrep -x wazuh-agentd >/dev/null || break; done
+pgrep -x wazuh-agentd >/dev/null || /Library/Ossec/bin/wazuh-control restart
 
 # Disable the error trap on success
 trap - ERR
 
-echo "✅ NixGuard agent setup complete and running."
+say_result

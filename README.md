@@ -33,7 +33,7 @@ Start-ScheduledTask -TaskName "Wazuh-BitLocker-Check"
 | Platform | Requirements |
 | --- | --- |
 | Linux | Debian, Ubuntu or Kali (apt/dpkg) or CentOS, RHEL or Fedora (yum/rpm); x86_64 or aarch64; systemd; root via `sudo` |
-| macOS | Intel (x86_64) or Apple silicon (arm64); root via `sudo`; Homebrew recommended (used to install `jq`) |
+| macOS | Intel (x86_64) or Apple silicon (arm64); root via `sudo` |
 | Windows | 64-bit Windows; PowerShell run as Administrator |
 
 You also need:
@@ -479,11 +479,32 @@ commands, that the read script changes nothing, and refused input). Not yet run 
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | Wazuh agent | 4.9.1 (`.deb` / `.rpm`), service `wazuh-agent` | 4.7.4 (`.pkg`), installed under `/Library/Ossec` | 4.9.1 (`.msi`), service `WazuhSvc` |
-| Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
+| Extra packages | `curl`, `jq`, `wget`, `auditd` (`audit` on RHEL family) | None. Removing malware and blocking an address need `jq` (macOS 15 and later have it); the setup says so if it is missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
 | Encryption check (if your compliance standards require it) | `luks_check.sh` via root cron every 10 minutes | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM; it reports a change at once and an unchanged result once a day, and reads Windows Home's Device encryption through WMI |
 | SCA policies | `sca_pqc_linux.yml` (post-quantum readiness, always); `sca_soc2_linux.yml` with `--soc2` | `sca_soc2_macos.yml` with `--soc2` | `sca_soc2_windows.yml` with `-soc2` |
 | Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh`, `nixguard-isolate-host.sh`, `nixguard-release-host.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-isolate-host.sh`, `nixguard-release-host.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe`, `nixguard-encryption.exe`, `nixguard-protection.exe`, `nixguard-isolate-host.exe`, `nixguard-release-host.exe` |
-| Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends FIM tuning to `ossec.conf` | Adds FIM directories and tuning to `ossec.conf` |
+| Config | Rewrites the `<syscheck>` block in `ossec.conf` (backup saved alongside) | Appends [`mac/config/fim.conf`](mac/config/fim.conf) to `ossec.conf` (see [What NixGuard watches on a Mac](#what-nixguard-watches-on-a-mac)) | Adds FIM directories and tuning to `ossec.conf` |
+
+If a download fails, the setup tries again, finishes what it can, and ends with a list of what is missing instead of
+saying that it worked. If the agent's own installer can't be downloaded, it stops with exit code 1 before it touches the
+agent that is there.
+
+### What NixGuard watches on a Mac
+
+Besides Wazuh's own list (`/etc` and the system's programs), the setup adds:
+
+| What | Where | When |
+|---|---|---|
+| Start-up items: new, changed, deleted | `/Library/LaunchAgents`, `/Library/LaunchDaemons`, every person's `~/Library/LaunchAgents` | When the agent starts and every 12 hours |
+| The names of all start-up items | The same folders | Every 10 minutes |
+| AI tools' settings | Cursor, Windsurf, VS Code (`mcp.json`), Claude Desktop, Claude Code, Gemini, Codex | When the agent starts and every 12 hours |
+| Downloads: only programs, installers, archives, scripts and Office files with macros, at most 4 folders deep | Every person's `~/Downloads` | When the agent starts and every 12 hours |
+
+NixGuard gets names, sizes, owners, dates and hashes, never what is in a file. Wazuh has no real-time watching on macOS.
+
+macOS hides Downloads from background programs until a person allows it: System Settings > Privacy & Security > Full Disk
+Access > +, then Command-Shift-G and `/Library/Ossec/bin/wazuh-syscheckd`. The setup says so at the end; the rest works
+without it. Macs enrolled before this file existed don't have the list: run the setup again.
 
 **Network:** the agent connects outbound to your NixGuard manager using the standard Wazuh agent ports (1514/TCP for events, 1515/TCP for enrollment; the scripts do not change them). During setup the scripts also make HTTPS requests to `packages.wazuh.com`, `raw.githubusercontent.com` (this repository) and on Windows `python.org` and PyPI. No inbound ports are opened.
 
