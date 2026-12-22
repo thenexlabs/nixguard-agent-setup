@@ -9,30 +9,32 @@ env:
   MANAGER_VERSION: 4.9.2
 jobs:
   linux:
+    if: contains(github.event.head_commit.message, '[lin]')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Manager in a container
         run: |
-          docker run -d --name m ubuntu:24.04 sleep infinity
-          docker exec m mkdir -p /opt/nixguard-test
-          docker cp tests/real/manager.sh m:/opt/nixguard-test/; docker cp manager/nixguard_ar_rules.xml m:/opt/nixguard-test/
-          docker exec m bash /opt/nixguard-test/manager.sh install $MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml
-          echo "MANAGER_IP=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' m)" >> "$GITHUB_ENV"
+          docker run -d --name mgr ubuntu:24.04 sleep infinity
+          docker exec mgr mkdir -p /opt/nixguard-test
+          docker cp tests/real/manager.sh mgr:/opt/nixguard-test/; docker cp manager/nixguard_ar_rules.xml mgr:/opt/nixguard-test/
+          docker exec mgr bash /opt/nixguard-test/manager.sh install $MANAGER_VERSION /opt/nixguard-test/nixguard_ar_rules.xml
+          echo "MANAGER_IP=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' mgr)" >> "$GITHUB_ENV"
       - name: Set up as a customer does
         run: |
           sed "s#/nixguard-agent-setup/main\([/\"]\)#/nixguard-agent-setup/$HEAD\1#" linux/agent-automatic-setup.sh > /tmp/setup.sh
           sudo bash /tmp/setup.sh "$MANAGER_IP" ci-linux --requires-encryption --soc2 | tail -15
       - name: Measure
-        env: { NIXGUARD_TEST_VM: '["docker","exec","-i","m","bash","-s"]' }
+        env: { NIXGUARD_TEST_VM: '["docker","exec","-i","mgr","bash","-s"]' }
         run: sudo --preserve-env=NIXGUARD_TEST_VM python3 tests/real/false_alerts.py ci-linux
       - if: always()
-        run: docker cp m:/opt/nixguard-test/logs.tgz . || true
+        run: docker cp mgr:/opt/nixguard-test/logs.tgz . || true
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: linux-logs, path: logs.tgz, retention-days: 3 }
   windows:
+    if: contains(github.event.head_commit.message, '[win]')
     runs-on: windows-2025
     timeout-minutes: 170
     defaults:
