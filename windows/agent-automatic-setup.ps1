@@ -444,10 +444,13 @@ if ($syscheckNode) {
 
     # Add ignore directories for heavy developer environments
     $ignorePaths = @(
-        "node_modules",
-        "\.git",
-        "C:\\ProgramData\\Docker",
-        "C:\\ProgramData\\containerd"
+        "\node_modules\|\node_modules$",
+        # "sregex" knows only ^ $ and |: a backslash is a plain letter, so "\.git" and "C:\\ProgramData" never matched.
+        # Never end one with a backslash: the agent reads "\<" as a plain "<", so it finds no end tag and does not start.
+        "\.git\objects\|\.git\objects$",
+        # What the agent itself writes all day in its own folder, which is watched for tampering. Its programs, settings,
+        # keys and logs stay watched.
+        "\ossec-agent\queue\|\ossec-agent\rids\|\ossec-agent\tmp\|\ossec-agent\wazuh-agent.state$|\ossec-agent\wazuh-logcollector.state$"
     )
     foreach ($ignorePath in $ignorePaths) {
         $existingIgnore = $syscheckNode.ignore | Where-Object { $_.'#text' -eq $ignorePath }
@@ -513,12 +516,24 @@ Remove-Item -Path $buildDir -Recurse -ErrorAction SilentlyContinue
 ###########################################################################################
 
 # Start Wazuh agent
-Start-Process -FilePath "NET" -ArgumentList "START WazuhSvc"
+Start-Process -FilePath "NET" -ArgumentList "START WazuhSvc" -Wait
 
+# An agent that cannot read its settings stops again within a second or two, so look twice before saying that it runs.
+function Test-NixGuardAgentRunning { (Get-Service -Name WazuhSvc -ErrorAction SilentlyContinue).Status -eq 'Running' }
+for ($i = 0; $i -lt 30 -and -not (Test-NixGuardAgentRunning); $i++) { Start-Sleep -Seconds 1 }
+Start-Sleep -Seconds 5
+
+if (-not (Test-NixGuardAgentRunning)) {
+    Write-Host "ERROR: the NixGuard agent is installed, but it did not start, so this machine is not protected yet." -ForegroundColor Red
+    Get-Content (Join-Path $ossecAgentPath "ossec.log") -Tail 50 -ErrorAction SilentlyContinue |
+        Where-Object { $_ -match 'ERROR|CRITICAL' } | Select-Object -Last 3 | ForEach-Object { Write-Host "   $_" }
+    Write-Host "Run the same command again. If it still does not start, send the lines above to support@nixguard.com."
+}
 if ($script:missed.Count -gt 0) {
     Write-Host "WARNING: the NixGuard agent is installed, but the setup is not complete. Missing:" -ForegroundColor Yellow
     $script:missed | ForEach-Object { Write-Host "   - $_" }
     Write-Host "Check that this machine can reach raw.githubusercontent.com, python.org and pypi.org, then run the same command again."
-} else {
+}
+if ($script:missed.Count -eq 0 -and (Test-NixGuardAgentRunning)) {
     Write-Host "NixGuard agent set up and started successfully." -ForegroundColor Green
 }
