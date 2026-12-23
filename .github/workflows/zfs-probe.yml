@@ -1,23 +1,32 @@
-name: ZFS probe (test only)
+name: An ordinary day (test only)
 on:
   push:
     branches: ['claude/project-thread-2oy5mo-false-alerts-test']
 permissions:
   contents: read
 jobs:
-  zfs:
-    if: contains(github.event.head_commit.message, '[zfs]')
+  linux:
+    if: contains(github.event.head_commit.message, '[day]')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq zfsutils-linux cryptsetup-bin >/dev/null
-          for n in a b c; do truncate -s 300M /tmp/$n.img; done
-          A=$(sudo losetup -f --show /tmp/a.img); B=$(sudo losetup -f --show /tmp/b.img); C=$(sudo losetup -f --show /tmp/c.img)
-          printf x | sudo cryptsetup -q luksFormat $B -; printf x | sudo cryptsetup open $B enc -
-          sudo zpool create plain $A; sudo zpool create safe /dev/mapper/enc spare $C
-          id -u; command -v zpool zfs findmnt
-          for p in plain safe; do
-            echo "== $p"; findmnt -nvo SOURCE,FSTYPE /$p; zfs get -H -o value encryption $p; zpool status -LP $p
-            for d in $(zpool status -LP $p | awk '$1 == "spares" { exit } $1 ~ "^/dev/" { print $1 }'); do echo "$d:"; lsblk -nrs -o TYPE $d; done
-          done
+      - uses: actions/checkout@v4
+      - run: sudo bash tests/day/linux.sh
+  mac:
+    if: contains(github.event.head_commit.message, '[day]')
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/day/mac.sh
+  windows:
+    if: contains(github.event.head_commit.message, '[day]')
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2025, windows-11-arm] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: tests/day/windows.ps1
