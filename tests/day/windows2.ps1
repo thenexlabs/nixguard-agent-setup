@@ -1,0 +1,8 @@
+# TEST ONLY, never merge: which Defender settings change by themselves, and which errors Windows logs on a healthy computer.
+Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5007 } -EA 0 | ForEach-Object {
+  $m = $_.Message; $u = $_.UserId; $k = [regex]::Matches($m, '(Old|New) value:\s*(HKLM\\[^\r\n=]*)?=?\s*([^\r\n]*)') | ForEach-Object { "$($_.Groups[1].Value)=$($_.Groups[2].Value.Trim()) [$($_.Groups[3].Value.Trim() -replace '[0-9a-fA-F-]{9,}|\d{3,}', '#')]" }
+  "$u $($k -join ' > ')"
+} | Group-Object { $_ -replace '\\Controls\\_?\d+', '\Controls\#' -replace '\{?[0-9A-Fa-f]{8}-[0-9A-Fa-f-]+\}?', '#' } | Sort-Object Count -Descending | ForEach-Object { "CFG $($_.Count) $($_.Name)" }
+foreach ($ch in 'System', 'Application') { Get-WinEvent -FilterHashtable @{ LogName = $ch; Level = 1, 2, 3 } -EA 0 | Group-Object ProviderName, Id, Level | Sort-Object Count -Descending | ForEach-Object { "ERR $ch $($_.Count) $($_.Name) $("$($_.Group[0].Message)".Split("`n")[0])" } }
+Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4673, 4674, 5061, 4957, 4625, 6416, 4698 } -EA 0 | Where-Object { $_.Id -in 6416, 4698 -or ($_.Keywords -band 0x10000000000000) } | Group-Object { $x = [xml]$_.ToXml(); $d = @{}; $x.Event.EventData.Data | ForEach-Object { $d[$_.Name] = $_.'#text' }; "$($_.Id) $($d.SubjectUserSid -replace '21-[\d-]+','21-#') $($d.ProcessName) $($d.PrivilegeList) $($d.ReturnCode) $($d.ObjectServer) $($d.ClassName) $($d.DeviceId -replace '[0-9A-F-]{6,}','#') $($d.TaskName) $($d.RuleName)" } | Sort-Object Count -Descending | Select-Object -First 60 | ForEach-Object { "SEC $($_.Count) $($_.Name)" }
+exit 0

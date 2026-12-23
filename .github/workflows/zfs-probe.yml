@@ -6,21 +6,21 @@ permissions:
   contents: read
 jobs:
   linux:
-    if: contains(github.event.head_commit.message, '[day]')
+    if: contains(github.event.head_commit.message, '[lin]')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: sudo bash tests/day/linux.sh
   mac:
-    if: contains(github.event.head_commit.message, '[day]')
+    if: contains(github.event.head_commit.message, '[mac]')
     runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: bash tests/day/mac.sh
   windows:
-    if: contains(github.event.head_commit.message, '[day]')
+    if: contains(github.event.head_commit.message, '[win2]')
     strategy:
       fail-fast: false
       matrix: { os: [windows-2025, windows-11-arm] }
@@ -29,4 +29,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
-        run: tests/day/windows.ps1
+        run: tests/day/windows2.ps1
