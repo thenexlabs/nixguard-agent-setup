@@ -1,5 +1,5 @@
-"""Checks the folders that the Windows setup tells the agent to skip. No Windows needed.
-Run: python3 -m unittest tests.test_windows_fim_ignore"""
+"""Checks the folders that the setup tells the agent to skip.
+Run: python3 -m unittest tests.test_fim_ignore"""
 import os
 import re
 import unittest
@@ -25,6 +25,16 @@ class WindowsIgnore(unittest.TestCase):
                              r"\ossec-agent\active-response\bin\remove-threat.exe", r"\ossec-agent\shared\agent.conf",
                              r"\project\.git\hooks\pre-commit", r"\project\.git\config"):
                     self.assertFalse(file.endswith(part[:-1]) if part.endswith("$") else part in file, (part, file))
+
+
+class WholeNames(unittest.TestCase):
+    def test_a_skipped_folder_never_hides_a_file_with_a_similar_name(self):
+        """"sregex" is plain text: a bare "node_modules" also hides autostart/node_modules.desktop."""
+        for path in (("linux", "agent-automatic-setup.sh"), ("mac", "agent-automatic-setup.sh"), ("windows", "agent-automatic-setup.ps1")):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", *path), encoding="utf-8") as f:
+                code = "\n".join(line for line in f.read().splitlines() if not line.lstrip().startswith("#"))
+            for part in re.findall(r"[^|\"<>\n]*(?:node_modules|\.cache/|\.git[/\\]|\.xsession)[^|\"<>\n]*", code):
+                self.assertRegex(part, r"(?:[/\\]|\$)$", path)
 
 
 if __name__ == "__main__":
