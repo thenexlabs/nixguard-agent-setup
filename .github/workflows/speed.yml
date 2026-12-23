@@ -1,24 +1,34 @@
-name: Firewall rule speed (test branch only)
+name: Firewall rules and raw packets (test branch only)
 on: { push: { branches: [claude/project-thread-2oy5mo-isolate-speed-test] } }
 permissions: { contents: read }
 jobs:
-  speed:
+  raw:
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - shell: powershell
         run: |
-          $remote = @('203.0.113.10', '10.0.0.1', '255.255.255.255', 'fe80::/10', 'ff02::/16')
-          $t = [Diagnostics.Stopwatch]::StartNew()
-          foreach ($p in 200..219) { New-NetFirewallRule -Name "a$p" -DisplayName "a$p" -Group 'Speed A' -PolicyStore PersistentStore -Direction Outbound -Action Block -Profile Any -Enabled True -Protocol $p -RemoteAddress $remote | Out-Null }
-          "cmdlet: 20 rules in $($t.ElapsedMilliseconds) ms"
-          $t.Restart(); $fw = New-Object -ComObject HNetCfg.FwPolicy2
-          foreach ($d in 1, 2) { foreach ($p in 0..255) { if (1, 6, 17, 58 -contains $p) { continue }
-            $r = New-Object -ComObject HNetCfg.FWRule; $r.Name = "b$d-$p"; $r.Grouping = 'Speed B'; $r.Description = 'x'; $r.Protocol = $p; $r.RemoteAddresses = $remote -join ','
-            $r.Direction = $d; $r.Action = 0; $r.Profiles = 0x7fffffff; $r.Enabled = $true; try { $fw.Rules.Add($r) } catch { "protocol ${p}: $_" } } }
-          "COM: 504 rules in $($t.ElapsedMilliseconds) ms"
-          $t.Restart(); $n = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group 'Speed B'); "active: $($n.Count) in $($t.ElapsedMilliseconds) ms"
-          $n | select -First 2 Name, DisplayName, Group, Direction, Action, Profile, Enabled | fl
-          $n[47] | Get-NetFirewallPortFilter | fl Protocol; $n[47] | Get-NetFirewallAddressFilter | fl RemoteAddress
-          $t.Restart(); Get-NetFirewallRule -PolicyStore PersistentStore -Group 'Speed B' | Remove-NetFirewallRule; "remove by cmdlet: $($t.ElapsedMilliseconds) ms"
-          "left: $(@(Get-NetFirewallRule -PolicyStore PersistentStore -Group 'Speed B' -EA 0).Count)"
+          $gw = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | select -First 1).NextHop; "gateway $gw"
+          auditpol /set /subcategory:"{0CCE9225-69AE-11D9-BED3-505054503030}" /failure:enable | Out-Null
+          auditpol /set /subcategory:"{0CCE9226-69AE-11D9-BED3-505054503030}" /failure:enable | Out-Null
+          function Look($label) {
+            "===== $label"
+            $from = Get-Date
+            pktmon filter remove | Out-Null; pktmon filter add gw -i $gw | Out-Null
+            pktmon start --capture --pkt-size 128 --comp nics --file-name "$env:TEMP\p.etl" | Out-Null
+            python probe.py $gw; sleep 3
+            pktmon stop | Out-Null
+            pktmon etl2txt "$env:TEMP\p.etl" --out "$env:TEMP\p.txt" | Out-Null
+            "packets at the network card:"; Get-Content "$env:TEMP\p.txt" | Select-String "$([regex]::Escape($gw))" | select -First 14 | % { $_.Line.Trim() }
+            "blocked by the firewall (security log):"
+            Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5152, 5157; StartTime = $from } -EA 0 | % { $x = [xml]$_.ToXml(); $d = @{}; $x.Event.EventData.Data | % { $d[$_.Name] = $_.'#text' }; "$($_.Id) protocol $($d.Protocol) to $($d.DestAddress) $($d.LayerName)" } | group | select Count, Name | ft -Auto | Out-String -Width 200
+          }
+          Look 'no rules'
+          $fw = New-Object -ComObject HNetCfg.FwPolicy2
+          foreach ($p in 4, 47, 50, 132, 253) { $r = New-Object -ComObject HNetCfg.FWRule; $r.Name = "b$p"; $r.Grouping = 'B'; $r.Protocol = $p; $r.RemoteAddresses = "0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"; $r.Direction = 2; $r.Action = 0; $r.Profiles = 0x7fffffff; $r.Enabled = $true; $fw.Rules.Add($r) }
+          Look 'COM rules a protocol'
+          Get-NetFirewallRule -Group B | Remove-NetFirewallRule
+          New-NetFirewallRule -Name any -DisplayName any -Group C -Direction Outbound -Action Block -Protocol Any -RemoteAddress $gw | Out-Null
+          Look 'any protocol to the gateway'
+          exit 0
