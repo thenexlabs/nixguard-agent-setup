@@ -180,13 +180,13 @@ configure_syscheck_and_enrollment() {
     <ignore>/tmp</ignore>
 
     <!-- COMMON RECURSION LOOPS & NOISY CONTAINERS -->
-    <ignore type="sregex">node_modules</ignore>
+    <ignore type="sregex">/node_modules/|/node_modules$</ignore>
     <ignore type="sregex">^/var/lib/docker</ignore>
     <ignore type="sregex">^/var/lib/containerd</ignore>
     <!-- "sregex" knows only ^ $ and |. A backslash is a letter to it: "\.git" never matched anything.
          Only storage that nothing runs from. Git hooks and settings and the rest of .cache stay watched. -->
     <ignore type="sregex">/.git/objects/|/.git/logs/|/.git/refs/|/.local/share/Trash/</ignore>
-    <ignore type="sregex">/.cache/google-chrome/|/.cache/chromium/|/.cache/microsoft-edge/|/.cache/BraveSoftware/|/.cache/mozilla/|/.cache/thumbnails/|/.cache/fontconfig/|/.cache/mesa_shader_cache|/.npm/_cacache/</ignore>
+    <ignore type="sregex">/.cache/google-chrome/|/.cache/chromium/|/.cache/microsoft-edge/|/.cache/BraveSoftware/|/.cache/mozilla/|/.cache/thumbnails/|/.cache/fontconfig/|/.cache/mesa_shader_cache/|/.cache/mesa_shader_cache_db/|/.npm/_cacache/</ignore>
     <ignore>/root/.wget-hsts</ignore>
 
     <!-- PREVENT MEMORY CHURNING ON LARGE SYSTEM BINARIES -->

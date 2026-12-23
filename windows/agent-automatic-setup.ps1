@@ -444,10 +444,10 @@ if ($syscheckNode) {
 
     # Add ignore directories for heavy developer environments
     $ignorePaths = @(
-        "node_modules",
+        "\node_modules\|\node_modules$",
         # "sregex" knows only ^ $ and |: a backslash is a plain letter, so "\.git" and "C:\\ProgramData" never matched.
         # Never end one with a backslash: the agent reads "\<" as a plain "<", so it finds no end tag and does not start.
-        "\.git\objects",
+        "\.git\objects\|\.git\objects$",
         # What the agent itself writes all day in its own folder, which is watched for tampering. Its programs, settings,
         # keys and logs stay watched.
         "\ossec-agent\queue\|\ossec-agent\rids\|\ossec-agent\tmp\|\ossec-agent\wazuh-agent.state$|\ossec-agent\wazuh-logcollector.state$"

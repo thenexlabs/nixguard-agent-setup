@@ -206,7 +206,8 @@ optimize_syscheck_performance() {
     # Use perl for robust, cross-platform in-place XML manipulation (bypasses macOS sed quirks)
     perl -0 -i -pe 's|<syscheck>|<syscheck>\n    <max_eps>50</max_eps>\n    <frequency>43200</frequency>\n    <process_priority>10</process_priority>\n    <scan_on_start>no</scan_on_start>|' "$ossecConfPath"
     perl -0 -i -pe 's|</syscheck>|    <nodiff>/bin</nodiff>\n    <nodiff>/sbin</nodiff>\n    <nodiff>/usr/bin</nodiff>\n    <nodiff>/usr/sbin</nodiff>\n  </syscheck>|' "$ossecConfPath"
-    perl -0 -i -pe 's|</syscheck>|    <ignore type="sregex">node_modules</ignore>\n    <ignore type="sregex">\\.git</ignore>\n    <ignore type="sregex">Library/Caches</ignore>\n    <ignore type="sregex">/private/var/folders</ignore>\n  </syscheck>|' "$ossecConfPath"
+    # Whole folder names only: a bare "node_modules" would also hide LaunchAgents/node_modules.plist.
+    perl -0 -i -pe 's{</syscheck>}{    <ignore type="sregex">/node_modules/|/node_modules\$</ignore>\n    <ignore type="sregex">/.git/objects/</ignore>\n    <ignore type="sregex">/Library/Caches/</ignore>\n    <ignore type="sregex">^/private/var/folders/</ignore>\n  </syscheck>}' "$ossecConfPath"
     
     echo "Syscheck performance optimized."
 }
