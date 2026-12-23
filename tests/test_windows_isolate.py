@@ -24,6 +24,7 @@ RESULT_LINE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} active-response/
 RUN = "ngr-0123456789abcdef0123"
 MGR, MGR6 = "203.0.113.10", "2001:db8::10"
 PWSH = shutil.which("pwsh")
+RULES = 15 + 2 * 252 # one for each protocol but ICMP, TCP, UDP and ICMPv6, both ways
 
 
 def load(name):
@@ -93,8 +94,9 @@ class FakeWindows:
                 out = "\r\n" + json.dumps(self.firewall()) + "\r\n"
             elif step == "add":
                 for rule in value:
-                    assert rule["name"] not in self.rules
-                    self.rules[rule["name"]] = rule
+                    for name in self.rel.rule_names(rule):
+                        assert name not in self.rules
+                        self.rules[name] = rule
             elif step == "remove":
                 self.rules = {k: v for k, v in self.rules.items() if k in value}
             else:
@@ -182,7 +184,7 @@ def in_list(value, entries, parse):
 def blocked(rules, direction, protocol, remote, rport=None, lport=None, icmp=None):
     remote = ipaddress.ip_address(remote)
     for r in rules:
-        if r["direction"] == direction and r["protocol"] in ("Any", protocol) and in_list(remote, r["remote"], ipaddress.ip_address) \
+        if r["direction"] == direction and (r["protocol"] in ("Any", protocol) or protocol in map(str, r.get("protocols", ()))) and in_list(remote, r["remote"], ipaddress.ip_address) \
                 and ("remote_ports" not in r or in_list(rport, r["remote_ports"], int)) and ("local_ports" not in r or in_list(lport, r["local_ports"], int)) \
                 and ("icmp_types" not in r or in_list(icmp, r["icmp_types"], int)):
             return True
@@ -198,7 +200,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(blocked(self.rules, *args, **kwargs), expected, (args, kwargs))
 
     def test_every_rule_blocks_and_none_allows(self):
-        self.assertEqual({k for r in self.rules for k in r}, {"direction", "protocol", "remote", "remote_ports", "local_ports", "icmp_types"})
+        self.assertEqual({k for r in self.rules for k in r}, {"direction", "protocol", "protocols", "remote", "remote_ports", "local_ports", "icmp_types"})
         self.assertIn("Action = 'Block'", load("nixguard-release-host").PS_ADD)
 
     def test_manager_ports_only(self):
@@ -220,6 +222,15 @@ class Rules(unittest.TestCase):
             if not other.startswith(("10.0.0.1", "fe80", "ff02")) or other == "10.0.0.7":
                 for protocol in ("47", "50", "ICMPv4", "ICMPv6"):
                     self.check(True, "Outbound", protocol, other, icmp=8)
+
+    def test_other_protocols(self):
+        """Tunnels and everything else that is not TCP, UDP or ICMP, also to the addresses that stay reachable."""
+        for remote in (MGR, MGR6, "10.0.0.1", "255.255.255.255", "fe80::1", "ff02::1", "203.0.113.9", "2001:db8::f"):
+            for direction in ("Outbound", "Inbound"):
+                for protocol in set(range(256)) - {1, 6, 17, 58}:
+                    self.check(True, direction, str(protocol), remote)
+        for direction in ("Outbound", "Inbound"):
+            self.check(False, direction, "47", "127.0.0.1")
 
     def test_loopback(self):
         for local in ("127.0.0.1", "127.255.255.255", "::1"):
@@ -263,7 +274,7 @@ class IsolateRelease(unittest.TestCase):
         self.assertEqual(w.isolate(f"{MGR},2001:DB8::10", RUN, "60"), 0)
         self.assertEqual(w.results(), [{"version": 1, "command": "add", "parameters": {"program": "nixguard-isolate-host"},
                                         "nixguard": {"action": "isolate-host", "target": "012", "run": RUN, "result": "success", "reason": "isolated"}}])
-        self.assertEqual(len(w.rules), 15)
+        self.assertEqual(len(w.rules), RULES)
         self.assertLess(w.calls.index("schtasks /Create"), w.calls.index("add"), "the release is scheduled before anything is blocked")
         self.assertIn("connect", w.calls[w.calls.index("add"):], "a new connection is made after the rules are in place")
         self.assertIn(os.path.join(w.state, "nixguard-release-host.exe"), w.task)
@@ -276,7 +287,7 @@ class IsolateRelease(unittest.TestCase):
         w.isolate(MGR, RUN, "1440")
         self.assertEqual(w.said(), "isolate-host success already_isolated")
         self.assertGreater(w.get("expires_at"), first)
-        self.assertEqual((len(w.rules), set(w.rules) & names), (15, set()))
+        self.assertEqual((len(w.rules), set(w.rules) & names), (RULES, set()))
         self.assertTrue(blocked(w.rules.values(), "Outbound", "TCP", MGR6, rport=1514))
         later = w.get("expires_at")
         w.isolate(MGR, RUN, 60)
@@ -409,7 +420,7 @@ class IsolateRelease(unittest.TestCase):
         w.up_when_isolated = False
         w.isolate(f"{MGR},{MGR6}", RUN, "120")
         self.assertEqual(w.said(), "isolate-host failure manager_unreachable")
-        self.assertEqual((w.get("expires_at"), w.get("rules.json"), w.get("phase"), len(w.rules)), (end, rules, "isolated", 15))
+        self.assertEqual((w.get("expires_at"), w.get("rules.json"), w.get("phase"), len(w.rules)), (end, rules, "isolated", RULES))
         self.assertTrue(blocked(w.rules.values(), "Outbound", "TCP", MGR6, rport=1514))
         w.release(RUN)
         self.as_before(w)
@@ -436,7 +447,7 @@ class IsolateRelease(unittest.TestCase):
         self.assertEqual((len(w.results()), w.get("awake")), (1, 5))
         w.rules.popitem()
         w.tick()
-        self.assertEqual((len(w.rules), len(w.results())), (15, 1), "a removed rule is back")
+        self.assertEqual((len(w.rules), len(w.results())), (RULES, 1), "a removed rule is back")
         w.profiles["Public"] = "False"
         w.tick()
         self.assertEqual(w.profiles["Public"], "True")
@@ -459,13 +470,13 @@ class IsolateRelease(unittest.TestCase):
         good = w.get("rules.json")
         w.put("previous.json", good); w.put("rules.json", [dict(good[0])]); w.put("phase", "extending")
         w.tick()
-        self.assertEqual((w.get("rules.json"), w.get("phase"), len(w.rules)), (good, "isolated", 15))
+        self.assertEqual((w.get("rules.json"), w.get("phase"), len(w.rules)), (good, "isolated", RULES))
 
     def test_isolate_after_one_that_died(self):
         w = self.isolated()
         w.put("phase", "applying")
         w.isolate(MGR, RUN, "60")
-        self.assertEqual((w.said(), len(w.rules)), ("isolate-host success isolated", 15))
+        self.assertEqual((w.said(), len(w.rules)), ("isolate-host success isolated", RULES))
 
     def test_release_without_state_or_input(self):
         w = self.isolated()
@@ -508,9 +519,17 @@ class PowerShellText(unittest.TestCase):
         rel, iso = load("nixguard-release-host"), load("nixguard-isolate-host")
         rules = [dict(r, name=f"NixGuard Isolate 00-{i}") for i, r in enumerate(iso.build_rules([ipaddress.ip_address(MGR)], []), 1)]
         stub = ("function New-NetFirewallRule { param($Name, $DisplayName, $Group, $Description, $PolicyStore, $Direction, $Action, $Profile, $Enabled, $Protocol, "
-                "[string[]]$RemoteAddress, [string[]]$RemotePort, [string[]]$LocalPort, [string[]]$IcmpType) [Console]::WriteLine((ConvertTo-Json -Compress $PSBoundParameters)) }")
+                "[string[]]$RemoteAddress, [string[]]$RemotePort, [string[]]$LocalPort, [string[]]$IcmpType) [Console]::WriteLine((ConvertTo-Json -Compress $PSBoundParameters)) }; "
+                "function New-Object { param($ComObject) if ($ComObject -eq 'HNetCfg.FWRule') { [pscustomobject]@{ Name = ''; Grouping = ''; Description = ''; Protocol = 0; RemoteAddresses = ''; Direction = 0; Action = 1; Profiles = 0; Enabled = $false } } "
+                "else { $r = [pscustomobject]@{}; $r | Add-Member ScriptMethod Add { param($c) [Console]::WriteLine((ConvertTo-Json -Compress $c)) }; [pscustomobject]@{ Rules = $r } } }")
         made = [json.loads(line) for line in self.pwsh(stub, rel.PS_ADD, rules)]
-        self.assertEqual(len(made), 15)
+        self.assertEqual(len(made), RULES)
+        made, others = made[:15], made[15:]
+        self.assertEqual([o["Name"] for o in others], [name for rule in rules[15:] for name in rel.rule_names(rule)])
+        self.assertEqual({(o["Grouping"], o["Action"], o["Profiles"], o["Enabled"], o["RemoteAddresses"]) for o in others},
+                         {("NixGuard Isolate", 0, 0x7fffffff, True, ",".join(rules[15]["remote"]))})
+        self.assertEqual({(o["Direction"], o["Protocol"]) for o in others}, {(d, p) for d in (1, 2) for p in range(256) if p not in (1, 6, 17, 58)})
+        self.assertTrue(others[0]["Direction"] == 2 and others[-1]["Direction"] == 1)
         for rule, got in zip(rules, made):
             self.assertEqual((got["Name"], got["Group"], got["Action"], got["Profile"], got["Direction"], got["Protocol"], got["RemoteAddress"]),
                              (rule["name"], "NixGuard Isolate", "Block", "Any", rule["direction"], rule["protocol"], rule["remote"]))
@@ -519,8 +538,8 @@ class PowerShellText(unittest.TestCase):
 
     def test_remove(self):
         rel = load("nixguard-release-host")
-        stubs = ("function Get-NetFirewallRule { param($PolicyStore, $Group, $ErrorAction) foreach ($n in 'a', 'b', 'c') { [pscustomobject]@{ Name = $n } } }; "
-                 "function Remove-NetFirewallRule { param([Parameter(ValueFromPipeline)]$InputObject) process { [Console]::WriteLine($InputObject.Name) } }")
+        stubs = ("function Get-NetFirewallRule { param($PolicyStore, $Group, $ErrorAction) foreach ($n in 'a', 'b', 'c') { [pscustomobject]@{ Name = '{id}'; DisplayName = $n } } }; "
+                 "function Remove-NetFirewallRule { param([Parameter(ValueFromPipeline)]$InputObject) process { [Console]::WriteLine($InputObject.DisplayName) } }")
         self.assertEqual(self.pwsh(stubs, rel.PS_REMOVE, []), ["a", "b", "c"])
         self.assertEqual(self.pwsh(stubs, rel.PS_REMOVE, ["b"]), ["a", "c"])
         self.assertEqual(self.pwsh(stubs.replace("foreach ($n in 'a', 'b', 'c')", "foreach ($n in @())"), rel.PS_REMOVE, []), [])
@@ -536,7 +555,7 @@ class PowerShellText(unittest.TestCase):
 
     def test_read(self):
         w = FakeWindows(self)
-        stubs = self.COMMON + "function Get-NetFirewallRule { param($PolicyStore, $Group) [pscustomobject]@{ Name = 'one'; Enabled = 'True'; Action = 'Block' }; if ($PolicyStore -eq 'PersistentStore') { [pscustomobject]@{ Name = 'two'; Enabled = 'False'; Action = 'Block' } } }"
+        stubs = self.COMMON + "function Get-NetFirewallRule { param($PolicyStore, $Group) [pscustomobject]@{ Name = '{id}'; DisplayName = 'one'; Enabled = 'True'; Action = 'Block' }; if ($PolicyStore -eq 'PersistentStore') { [pscustomobject]@{ Name = '{id}'; DisplayName = 'two'; Enabled = 'False'; Action = 'Block' } } }"
         out = "\n".join(self.pwsh(stubs, w.rel.PS_READ))
         with mock.patch.object(w.rel, "powershell", return_value=out):
             state = w.rel.read_firewall()

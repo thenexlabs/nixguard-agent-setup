@@ -50,6 +50,8 @@ TASK = "NixGuard Isolate"
 MARK = "# nixguard-isolate"
 RUN_ID_RE = re.compile(r"ngr-[a-f0-9]{20}")
 NAME_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?")
+# Windows Firewall takes one protocol a rule. Every one but ICMP, TCP, UDP and ICMPv6, which have rules of their own.
+OTHER_PROTOCOLS = [number for number in range(256) if number not in (1, 6, 17, 58)]
 LOOPBACK = ("127.0.0.0/8", "::/127") # ::/127 is ::1 and ::, "no address"
 
 
@@ -216,7 +218,8 @@ def all_except(networks):
 
 def build_rules(allow, dhcp):
     """The block rules. The first two cut off every address that is not needed at all, for every protocol. The others
-    narrow what the needed addresses (the manager, DHCP, link-local for neighbour discovery) may be used for."""
+    narrow what the needed addresses (the manager, DHCP, link-local for neighbour discovery) may be used for: of the
+    protocols, only TCP, UDP and ICMP (no tunnel such as GRE or ESP)."""
     managers = [str(a) for a in allow]
     needed = managers + [str(a) for a in dhcp] + ["255.255.255.255", "fe80::/10", "ff02::/16"] + list(LOOPBACK)
     outside, anyone = all_except(needed), all_except(LOOPBACK)
@@ -240,6 +243,8 @@ def build_rules(allow, dhcp):
         rule("Inbound", "ICMPv4", v4, icmp_types=icmp4),
         rule("Outbound", "ICMPv6", v6, icmp_types=icmp6),
         rule("Inbound", "ICMPv6", v6, icmp_types=icmp6),
+        rule("Outbound", "Other", anyone, protocols=OTHER_PROTOCOLS),
+        rule("Inbound", "Other", anyone, protocols=OTHER_PROTOCOLS),
     ]
 
 
