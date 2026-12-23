@@ -86,15 +86,18 @@ def tcp(address, port, timeout=5):
         return False
 
 
-def tunnel(address, protocol=47):
-    """Windows lets a GRE packet (or another protocol) leave for this address. A firewall that blocks it refuses the send."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_RAW, protocol) as s:
-            s.sendto(b"\0\0\x08\0", (address, 0))
-        return True
-    except OSError as e:
-        print(f"  protocol {protocol} to {address}: {e}", flush=True)
-        return False
+def other_protocols(me):
+    """Sends a packet of some protocols that are not TCP, UDP or ICMP to the manager (4 IP in IP, 47 GRE, 50 ESP, 253 for
+    tests) and returns the ones that got there. Windows says "sent" for a packet its firewall drops, so only that counts."""
+    arrived = []
+    listener = threading.Thread(target=lambda: arrived.append(manager("protocols", me, "4", "47", "50", "253")))
+    listener.start()
+    while listener.is_alive():
+        for protocol in (4, 47, 50, 253):
+            with socket.socket(socket.AF_INET, socket.SOCK_RAW, protocol) as s:
+                s.sendto(b"\0\0\x08\0" + b"x" * 60, (MANAGER, 0))
+        time.sleep(1)
+    return arrived[0]
 
 
 def dns(server="1.1.1.1"):
@@ -217,7 +220,8 @@ def isolated_checks(label, session, me):
     check(f"{label}: the manager cannot open a connection to this machine", manager("reach", me, str(LISTEN_PORT)) == "no")
     check(f"{label}: port 1514 of the manager still answers", tcp(MANAGER, 1514))
     if WINDOWS:
-        check(f"{label}: no tunnel (GRE, ESP) or unusual protocol, not even to the manager", not any(tunnel(MANAGER, p) for p in (4, 47, 50, 253)))
+        arrived = other_protocols(me)
+        check(f"{label}: no tunnel (GRE, ESP) or unusual protocol, not even to the manager", arrived == "arrived:", arrived)
 
 
 def main():
@@ -229,7 +233,8 @@ def main():
     check("before: the internet, DNS and the VM's service are reachable", all(tcp(*o) for o in OUTSIDE) and dns() and session.alive())
     check("before: the manager can open a connection to this machine", manager("reach", me, str(LISTEN_PORT)) == "yes", me)
     if WINDOWS:
-        check("before: GRE to the manager can leave", tunnel(MANAGER))
+        arrived = other_protocols(me)
+        check("before: tunnels and unusual protocols reach the manager", arrived == "arrived: 4 47 50 253", arrived)
     if not check("before: the agent is active", wait(180, lambda: manager("agent", AGENT).endswith(" active") and agent_connected())):
         return
     agent = manager("agent", AGENT).split()[0]

@@ -73,6 +73,20 @@ class Echo(socketserver.StreamRequestHandler):
         for line in self.rfile: self.wfile.write(line)
 class Server(socketserver.ThreadingTCPServer): allow_reuse_address = True
 Server(("0.0.0.0", 9099), Echo).serve_forever()' ;;
+    protocols) # <address> <number ...>: which of these IP protocols arrive from there within 8 seconds
+        shift
+        python3 - "$@" <<'IN'
+import select, socket, sys, time
+source, numbers = sys.argv[1], sorted(map(int, sys.argv[2:]))
+listening = {socket.socket(socket.AF_INET, socket.SOCK_RAW, n): n for n in numbers}
+arrived, end = set(), time.time() + 8
+while time.time() < end:
+    for s in select.select(list(listening), [], [], 1)[0]:
+        if s.recvfrom(65535)[1][0] == source:
+            arrived.add(listening[s])
+print("arrived:", *sorted(arrived))
+IN
+        ;;
     reach) # <address> <port>: can this VM open a connection to the test machine?
         timeout 5 bash -c "exec 3<>/dev/tcp/$2/$3" 2>/dev/null && echo yes || echo no ;;
 esac
