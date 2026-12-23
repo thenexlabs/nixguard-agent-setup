@@ -66,5 +66,10 @@ else:
     sh("ssh-keygen -q -t ed25519 -N '' -f /tmp/k; mkdir -p /home/testperson/.ssh; cat /tmp/k.pub > /home/testperson/.ssh/authorized_keys; chown -R testperson: /home/testperson/.ssh; chmod 700 /home/testperson/.ssh; for i in 1 2 3; do ssh -o StrictHostKeyChecking=no -i /tmp/k testperson@127.0.0.1 true; done")
 report("ordinary use, before the next look")
 look(); report("the look after ordinary use")
+if WIN:
+    sh(r"'x' | sc 'C:\Program Files (x86)\ossec-agent\evil.exe'; ac 'C:\Program Files (x86)\ossec-agent\ossec.conf' '<!-- x -->'; 'x' | sc ($env:USERPROFILE + '\Downloads\setup.exe'); 'x' | sc 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\update.vbs'; ac C:\Windows\System32\drivers\etc\hosts '203.0.113.9 bank.example'; reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v updater /d C:\x.exe /f; New-Service EvilSvc -BinaryPathName C:\x.exe | Out-Null")
+else:
+    sh("""cd /home/runner; echo x >> .bashrc; mkdir -p .config/autostart .cache .git-test; echo x > .config/autostart/u.desktop; echo x > .cache/payload.py; cp /bin/true .cache/kworker; echo x > repo/.git/hooks/post-checkout; echo x >> repo/.git/config; cp /bin/true /usr/bin/newtool; echo '* * * * * root /x' > /etc/cron.d/x; echo x >> /home/testperson/.ssh/authorized_keys; echo '<?php' > /usr/share/nginx/html/x.php; echo 'eve ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/eve""")
+look(); report("the look after hostile changes: each must be here")
 look(); report("another look with nothing done")
 manager("bundle")
