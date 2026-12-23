@@ -57,15 +57,35 @@ foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore)) { $r.active[[
 foreach ($p in @(Get-NetFirewallProfile -PolicyStore PersistentStore)) { $r.saved[[string]$p.Name] = [string]$p.Enabled };
 foreach ($p in @('Domain', 'Private', 'Public')) { try { $k = Get-ItemProperty -Path ('HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\' + $p + 'Profile') -ErrorAction Stop; if ($k.EnableFirewall -eq 0 -or $k.AllowLocalPolicyMerge -eq 0) { $r.policy = $true } } catch { } };
 try { $r.other_firewall = (@(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName FirewallProduct -ErrorAction Stop | Where-Object { $_.displayName -notmatch 'Windows Defender|Windows Firewall|Microsoft Defender' }).Count -gt 0) } catch { };
-$r.rules = @(Get-NetFirewallRule -PolicyStore PersistentStore -Group 'NixGuard Isolate' -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Name });
-$r.active_rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group 'NixGuard Isolate' -ErrorAction SilentlyContinue | Where-Object { [string]$_.Enabled -eq 'True' -and [string]$_.Action -eq 'Block' } | ForEach-Object { [string]$_.Name });
+$r.rules = @(Get-NetFirewallRule -PolicyStore PersistentStore -Group 'NixGuard Isolate' -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.DisplayName });
+$r.active_rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group 'NixGuard Isolate' -ErrorAction SilentlyContinue | Where-Object { [string]$_.Enabled -eq 'True' -and [string]$_.Action -eq 'Block' } | ForEach-Object { [string]$_.DisplayName });
 $r | ConvertTo-Json -Compress -Depth 4;
 """)
+# A rule with "protocols" becomes one rule for each of them, called "<name>/<protocol>". There are hundreds, so they are
+# made through the firewall's COM interface: 2 seconds, where New-NetFirewallRule needs a minute. That interface gives a
+# rule an id of its own, so everywhere here a rule is known by its display name.
 PS_ADD = one_line(r"""
 $ErrorActionPreference = 'Stop';
 $ProgressPreference = 'SilentlyContinue';
 $rules = ConvertFrom-Json -InputObject $env:NIXGUARD_AR_INPUT;
+$fw = New-Object -ComObject HNetCfg.FwPolicy2;
 foreach ($x in $rules) {
+if ($x.protocols) {
+foreach ($p in $x.protocols) {
+$c = New-Object -ComObject HNetCfg.FWRule;
+$c.Name = $x.name + '/' + $p;
+$c.Grouping = 'NixGuard Isolate';
+$c.Description = 'Added by NixGuard. Release the host in the NixGuard app to remove it.';
+$c.Protocol = $p;
+$c.RemoteAddresses = @($x.remote) -join ',';
+$c.Direction = $(if ($x.direction -eq 'Inbound') { 1 } else { 2 });
+$c.Action = 0;
+$c.Profiles = 0x7fffffff;
+$c.Enabled = $true;
+$fw.Rules.Add($c);
+};
+continue;
+};
 $a = @{ Name = $x.name; DisplayName = $x.name; Group = 'NixGuard Isolate'; Description = 'Added by NixGuard. Release the host in the NixGuard app to remove it.'; PolicyStore = 'PersistentStore'; Direction = $x.direction; Action = 'Block'; Profile = 'Any'; Enabled = 'True'; Protocol = $x.protocol; RemoteAddress = @($x.remote) };
 if ($x.remote_ports) { $a.RemotePort = @($x.remote_ports) };
 if ($x.local_ports) { $a.LocalPort = @($x.local_ports) };
@@ -78,7 +98,7 @@ PS_REMOVE = one_line(r"""
 $ErrorActionPreference = 'Stop';
 $ProgressPreference = 'SilentlyContinue';
 $keep = @(ConvertFrom-Json -InputObject $env:NIXGUARD_AR_INPUT | ForEach-Object { $_ });
-@(Get-NetFirewallRule -PolicyStore PersistentStore -Group 'NixGuard Isolate' -ErrorAction SilentlyContinue | Where-Object { $keep -notcontains $_.Name }) | Remove-NetFirewallRule;
+@(Get-NetFirewallRule -PolicyStore PersistentStore -Group 'NixGuard Isolate' -ErrorAction SilentlyContinue | Where-Object { $keep -notcontains $_.DisplayName }) | Remove-NetFirewallRule;
 """)
 PS_PROFILES = one_line(r"""
 $ErrorActionPreference = 'Stop';
@@ -200,6 +220,11 @@ def in_place(state, names):
     return bool(names) and state["service"] and state["local_rules"] and all(state["active"].values()) and set(names) <= set(state["active_rules"])
 
 
+def rule_names(rule):
+    """The display names PS_ADD gives what this rule becomes."""
+    return [f"{rule['name']}/{number}" for number in rule["protocols"]] if rule.get("protocols") else [rule["name"]]
+
+
 def load_rules():
     """Adds the saved rules under new names, turns every profile on, reads it all back, then removes our older rules: at
     no moment is there less blocked than before."""
@@ -212,7 +237,7 @@ def load_rules():
     turn_on = {p: "True" for p in PROFILES if not before["active"][p]}
     generation = os.urandom(4).hex()
     named = [dict(rule, name=f"NixGuard Isolate {generation}-{i:02d}") for i, rule in enumerate(rules, 1)]
-    names = [rule["name"] for rule in named]
+    names = [name for rule in named for name in rule_names(rule)]
     if powershell(PS_ADD, named) is None:
         return False
     if turn_on and powershell(PS_PROFILES, turn_on) is None:
