@@ -1,0 +1,24 @@
+name: Firewall rule speed (test branch only)
+on: { push: { branches: [claude/project-thread-2oy5mo-isolate-speed-test] } }
+permissions: { contents: read }
+jobs:
+  speed:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - shell: powershell
+        run: |
+          $remote = @('203.0.113.10', '10.0.0.1', '255.255.255.255', 'fe80::/10', 'ff02::/16')
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          foreach ($p in 200..219) { New-NetFirewallRule -Name "a$p" -DisplayName "a$p" -Group 'Speed A' -PolicyStore PersistentStore -Direction Outbound -Action Block -Profile Any -Enabled True -Protocol $p -RemoteAddress $remote | Out-Null }
+          "cmdlet: 20 rules in $($t.ElapsedMilliseconds) ms"
+          $t.Restart(); $fw = New-Object -ComObject HNetCfg.FwPolicy2
+          foreach ($d in 1, 2) { foreach ($p in 0..255) { if (1, 6, 17, 58 -contains $p) { continue }
+            $r = New-Object -ComObject HNetCfg.FWRule; $r.Name = "b$d-$p"; $r.Grouping = 'Speed B'; $r.Description = 'x'; $r.Protocol = $p; $r.RemoteAddresses = $remote -join ','
+            $r.Direction = $d; $r.Action = 0; $r.Profiles = 0x7fffffff; $r.Enabled = $true; try { $fw.Rules.Add($r) } catch { "protocol ${p}: $_" } } }
+          "COM: 504 rules in $($t.ElapsedMilliseconds) ms"
+          $t.Restart(); $n = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group 'Speed B'); "active: $($n.Count) in $($t.ElapsedMilliseconds) ms"
+          $n | select -First 2 Name, DisplayName, Group, Direction, Action, Profile, Enabled | fl
+          $n[47] | Get-NetFirewallPortFilter | fl Protocol; $n[47] | Get-NetFirewallAddressFilter | fl RemoteAddress
+          $t.Restart(); Get-NetFirewallRule -PolicyStore PersistentStore -Group 'Speed B' | Remove-NetFirewallRule; "remove by cmdlet: $($t.ElapsedMilliseconds) ms"
+          "left: $(@(Get-NetFirewallRule -PolicyStore PersistentStore -Group 'Speed B' -EA 0).Count)"
