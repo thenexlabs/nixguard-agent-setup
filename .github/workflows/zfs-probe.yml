@@ -1,0 +1,23 @@
+name: ZFS probe (test only)
+on:
+  push:
+    branches: ['claude/project-thread-2oy5mo-false-alerts-test']
+permissions:
+  contents: read
+jobs:
+  zfs:
+    if: contains(github.event.head_commit.message, '[zfs]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq zfsutils-linux cryptsetup-bin >/dev/null
+          for n in a b c; do truncate -s 300M /tmp/$n.img; done
+          A=$(sudo losetup -f --show /tmp/a.img); B=$(sudo losetup -f --show /tmp/b.img); C=$(sudo losetup -f --show /tmp/c.img)
+          printf x | sudo cryptsetup -q luksFormat $B -; printf x | sudo cryptsetup open $B enc -
+          sudo zpool create plain $A; sudo zpool create safe /dev/mapper/enc spare $C
+          id -u; command -v zpool zfs findmnt
+          for p in plain safe; do
+            echo "== $p"; findmnt -nvo SOURCE,FSTYPE /$p; zfs get -H -o value encryption $p; zpool status -LP $p
+            for d in $(zpool status -LP $p | awk '$1 == "spares" { exit } $1 ~ "^/dev/" { print $1 }'); do echo "$d:"; lsblk -nrs -o TYPE $d; done
+          done
