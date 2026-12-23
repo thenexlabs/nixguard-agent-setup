@@ -445,9 +445,12 @@ if ($syscheckNode) {
     # Add ignore directories for heavy developer environments
     $ignorePaths = @(
         "node_modules",
-        "\.git",
-        "C:\\ProgramData\\Docker",
-        "C:\\ProgramData\\containerd"
+        # "sregex" knows only ^ $ and |: a backslash is a plain letter, so "\.git" and "C:\\ProgramData" never matched.
+        "\.git\objects\",
+        # What the agent itself writes all day in its own folder, which is watched for tampering. Its programs, settings,
+        # keys and logs stay watched.
+        "\ossec-agent\queue\|\ossec-agent\rids\|\ossec-agent\tmp\",
+        "\ossec-agent\wazuh-agent.state$|\ossec-agent\wazuh-logcollector.state$"
     )
     foreach ($ignorePath in $ignorePaths) {
         $existingIgnore = $syscheckNode.ignore | Where-Object { $_.'#text' -eq $ignorePath }
