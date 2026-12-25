@@ -46,7 +46,7 @@ uninstall_wazuh_agent() {
         else
             echo "wazuh-agent is not installed"
         fi
-    elif [ "$distro" == "centos" ] || [ "$distro" == "rhel" ] || [ "$distro" == "fedora" ]; then
+    elif [ "$distro" == "centos" ] || [ "$distro" == "rhel" ] || [ "$distro" == "fedora" ] || [ "$distro" == "amzn" ]; then
         if systemctl list-units --full --all | grep -Fq 'wazuh-agent'; then
             sudo systemctl stop wazuh-agent
             sudo rpm -e wazuh-agent

@@ -12,7 +12,7 @@ For the variant that enrolls agents into a group label on a shared manager, see 
 
 ## Features
 
-- **Cross-platform endpoint security agent**: Linux (Debian, Ubuntu, Kali, CentOS, RHEL, Fedora), macOS (Intel and Apple silicon) and Windows.
+- **Cross-platform endpoint security agent**: Linux (Debian, Ubuntu, Kali, CentOS, RHEL, Fedora, Amazon Linux 2 and 2023), macOS (Intel and Apple silicon) and Windows.
 - **Clean reinstall**: any existing Wazuh agent is stopped and removed before the new one is installed, so the scripts can be re-run safely.
 - **Tuned file integrity monitoring**: rate-limited, low-priority syscheck scans (12-hour baseline, no scan on start) with noisy paths such as `node_modules`, `.git` and container storage ignored to keep CPU and disk I/O low.
 - **Compliance-driven encryption monitoring**: the NixGuard app adds `--requires-encryption` (Windows: `-requiresEncryption`) to the install command when your compliance standards include SOC 2, NIST SP 800-53, ISO 27001, GDPR, HIPAA, PCI DSS, PIPEDA or CIS Controls, and the script then installs a disk-encryption check (LUKS on Linux, FileVault on macOS, BitLocker on Windows) whose JSON output the agent forwards for compliance reporting. With `--soc2` (`-soc2`) it also installs the NixGuard SOC 2 SCA policy (`sca/`) locally on the endpoint (Linux, macOS and Windows).
@@ -32,7 +32,7 @@ Start-ScheduledTask -TaskName "Wazuh-BitLocker-Check"
 
 | Platform | Requirements |
 | --- | --- |
-| Linux | Debian, Ubuntu or Kali (apt/dpkg) or CentOS, RHEL or Fedora (yum/rpm); x86_64 or aarch64; systemd; root via `sudo` |
+| Linux | Debian, Ubuntu or Kali (apt/dpkg) or CentOS, RHEL, Fedora or Amazon Linux 2 or 2023 (yum/rpm); x86_64 or aarch64; systemd; root via `sudo` |
 | macOS | Intel (x86_64) or Apple silicon (arm64); root via `sudo` |
 | Windows | 64-bit Windows; PowerShell run as Administrator |
 
@@ -488,6 +488,17 @@ commands, that the read script changes nothing, and refused input). Not yet run 
 If a download fails, the setup tries again, finishes what it can, and ends with a list of what is missing instead of
 saying that it worked. If the agent's own installer can't be downloaded, it stops with exit code 1 before it touches the
 agent that is there.
+
+### Amazon Linux
+
+Amazon Linux 2 and 2023. Older versions are refused before anything changes. Setup installs only what the machine lacks: `curl`, `wget`, `jq`, `audit`,
+`iptables` (it adds no rules) and, for the disk encryption check, `cronie`, with cron switched on.
+Amazon Linux 2023 ships the audit rule `-a task,never`, which stops the kernel from auditing any program. Setup
+comments it out in `/etc/audit/rules.d/audit.rules` and loads the rules again; uninstalling does not put it back.
+
+`bash tests/real/amazon-linux.sh` (Docker, about 3 minutes) runs the setup, a failed setup, a second setup and the uninstall on both versions
+against a real Wazuh manager, and checks the scans, an SSH alert and an IP block. It uses Amazon's container images on x86_64.
+**Not tried yet:** a real EC2 machine, ARM64 (Graviton), SELinux, and `auditd` running with the audit rules loaded in Amazon's own kernel.
 
 ### What NixGuard watches on a Mac
 

@@ -42,7 +42,7 @@ for a in json.load(sys.stdin)["data"]["affected_items"]: print(a["id"], a["statu
         python3 - "$2" <<'PY'
 import json, sys
 for line in open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors="replace"):
-    if sys.argv[1] in line:
+    if sys.argv[1] in line and line.endswith("\n"): # the manager may still be writing the last one; the next look has it
         alert = json.loads(line)
         print(alert["rule"]["id"], alert["data"]["nixguard"]["reason"])
 PY
@@ -53,7 +53,7 @@ PY
         python3 - <<'PY'
 import json
 for line in open("/var/ossec/logs/alerts/alerts.json", encoding="utf-8", errors="replace"):
-    if '"syscheck"' in line:
+    if '"syscheck"' in line and line.endswith("\n"): # not one that is still being written
         alert = json.loads(line)
         if "path" in alert.get("syscheck", {}):
             print(alert["rule"]["id"], alert["syscheck"].get("event"), alert["syscheck"]["path"], ",".join(alert["syscheck"].get("changed_attributes", [])), sep="\t")
