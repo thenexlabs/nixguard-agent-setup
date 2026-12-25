@@ -64,6 +64,11 @@ detect_distro_arch() {
         exit 1
     fi
 
+    if [ "$distro" = amzn ] && [ "${VERSION_ID:-}" != 2 ] && [ "${VERSION_ID:-}" != 2023 ]; then
+        echo "Error: Amazon Linux ${VERSION_ID:-(unknown version)} is not supported. NixGuard needs Amazon Linux 2 or 2023. Nothing was changed." >&2
+        exit 1
+    fi
+
     local raw_arch
     raw_arch=$(uname -m)
     if [ "$raw_arch" = "x86_64" ]; then
@@ -78,11 +83,50 @@ detect_distro_arch() {
     fi
 }
 
+# In the system's own folders: the agent runs as root and never sees a copy in somebody's home folder.
+has_system_tool() { sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c 'command -v "$1"' _ "$1" >/dev/null 2>&1; }
+
+# Amazon Linux: only what this machine lacks. Its own "curl-minimal" clashes with the curl package, and version 2023
+# comes without cron and without a firewall tool. Runs before the old agent goes, so a failure here changes nothing.
+install_amazon_packages() {
+    local missing=()
+    has_system_tool curl || missing+=(curl)
+    has_system_tool wget || missing+=(wget)
+    has_system_tool jq || missing+=(jq)
+    has_system_tool auditctl || missing+=(audit)
+    # Blocking an attacker's address and isolating a hacked machine need it. Installing it adds no rules.
+    has_system_tool iptables || missing+=(iptables)
+    # The disk encryption check runs from cron.
+    [ "$REQUIRES_ENCRYPTION" != true ] || has_system_tool crontab || missing+=(cronie)
+    if [ "${#missing[@]}" -gt 0 ] && ! sudo yum install -y -q "${missing[@]}"; then
+        echo "ERROR: could not install ${missing[*]} from Amazon's package repositories. The agent that was here, if any, is untouched." >&2
+        echo "Check that this machine can reach the internet (in a private subnet it needs a NAT gateway), then run the same command again." >&2
+        exit 1
+    fi
+    if [ "$REQUIRES_ENCRYPTION" = true ] && ! sudo systemctl enable --now crond; then
+        echo "WARNING: cron did not start, so the disk encryption check will not run. Look at: systemctl status crond" >&2
+    fi
+}
+
+# Amazon Linux 2023 ships "-a task,never", which keeps the kernel from auditing any program. Commented out, not deleted.
+# auditd refuses "systemctl restart" there, so the rules are loaded again instead.
+allow_amazon_auditing() {
+    local rules=/etc/audit/rules.d/audit.rules off='^[[:space:]]*-a[[:space:]]+(task,never|never,task)'
+    sudo grep -qsE "$off" "$rules" || return 0
+    sudo sed -i -E "s/$off/# Turned off by NixGuard, it stops all auditing: &/" "$rules"
+    # Rules locked with "-e 2" stay as they are until a restart, and augenrules may not say so.
+    if ! sudo augenrules --load >/dev/null 2>&1 || sudo auditctl -l 2>/dev/null | grep -qE "$off"; then
+        echo "WARNING: could not load the audit rules now; they load at the next restart." >&2
+    fi
+}
+
 install_bootstrap_dependencies() {
     echo "Installing bootstrapping dependencies (curl, jq, wget)..."
     if [ "$distro" = "debian" ] || [ "$distro" = "ubuntu" ] || [ "$distro" = "kali" ]; then
         sudo apt-get update -qq
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl jq wget auditd audispd-plugins
+    elif [ "$distro" = "amzn" ]; then
+        install_amazon_packages
     elif [ "$distro" = "centos" ] || [ "$distro" = "rhel" ] || [ "$distro" = "fedora" ]; then
         sudo yum install -y -q curl jq wget audit
     fi
@@ -110,7 +154,7 @@ uninstall_wazuh_agent() {
         sudo systemctl stop wazuh-agent || true
         if [ "$distro" = "debian" ] || [ "$distro" = "ubuntu" ] || [ "$distro" = "kali" ]; then
             sudo dpkg -r wazuh-agent || true
-        elif [ "$distro" = "centos" ] || [ "$distro" = "rhel" ] || [ "$distro" = "fedora" ]; then
+        elif [ "$distro" = "centos" ] || [ "$distro" = "rhel" ] || [ "$distro" = "fedora" ] || [ "$distro" = "amzn" ]; then
             sudo rpm -e wazuh-agent || true
         fi
     fi
@@ -120,6 +164,7 @@ fix_auditd() {
     echo "Configuring auditd service..."
     sudo systemctl enable auditd || true
     sudo systemctl start auditd || true
+    if [ "$distro" = amzn ]; then allow_amazon_auditing; return 0; fi
 
     if sudo auditctl -l 2>/dev/null | grep -q '^-a never,task'; then
         sudo sed -i '/^-a never,task/d' /etc/audit/rules.d/audit.rules || true
@@ -209,7 +254,7 @@ download_agent() {
     case "$distro" in
         debian|ubuntu|kali)
             pkg="wazuh-agent_4.9.1-1_${arch}.deb"; url="https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/$pkg" ;;
-        centos|rhel|fedora)
+        centos|rhel|fedora|amzn)
             pkg="wazuh-agent-4.9.1-1.${pkg_arch}.rpm"; url="https://packages.wazuh.com/4.x/yum/$pkg" ;;
         *) echo "Error: Unsupported distribution: $distro" >&2; exit 1 ;;
     esac
