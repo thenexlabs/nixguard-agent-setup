@@ -80,11 +80,14 @@ Check 'and check 3004 passes' passed (Get-Verdict 3004)
 Invoke-FixWinAccountLockout 'undo' | Out-Null
 Check 'undo puts it back' '10/12/10' (Read-Policy)
 
-# Locked until an administrator unlocks it: net accounts prints Never, and could not put it back, so the fix stays out.
-Set-Accounts /lockoutduration:0
-$never = Get-NgLockoutRaw
-Write-Host "   a lockout with no end reads as [$($never.DurationSeconds)] seconds"
-Check 'a lockout with no end is refused, or read as what it is' True ((Read-Policy) -in 'unread', '10/0/10')
+# Locked until an administrator unlocks it. net accounts cannot set that, so it could not put it back: the fix stays out.
+$inf = Join-Path $env:RUNNER_TEMP 'forever.inf'
+"[Unicode]`r`nUnicode=yes`r`n[Version]`r`nsignature=`"`$CHICAGO`$`"`r`nRevision=1`r`n[System Access]`r`nLockoutBadCount = 10`r`nResetLockoutCount = 10`r`nLockoutDuration = -1`r`n" | Set-Content -LiteralPath $inf -Encoding Unicode
+& secedit.exe /configure /db (Join-Path $env:RUNNER_TEMP 'forever.sdb') /cfg $inf /areas SECURITYPOLICY | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'secedit failed' }
+$forever = Get-NgLockoutRaw
+Write-Host "   a lockout with no end reads as [$($forever.DurationSeconds)] seconds, threshold [$($forever.Threshold)]"
+Check 'a lockout with no end is refused' 'unread' (Read-Policy)
 
 if ($script:Fails) { Write-Host "windows-policy: $($script:Fails) failed"; exit 1 }
 Write-Host 'windows-policy: all passed'
