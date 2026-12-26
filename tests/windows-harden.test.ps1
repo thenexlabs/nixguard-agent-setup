@@ -13,6 +13,18 @@ $script:StateRoot = Join-Path $work 'state'
 $script:Passes = 0; $script:Fails = 0
 $RUN = 'ngr-0123456789abcdef0123'
 
+# --- Reading the lockout policy: numbers only, and nothing guessed (the real reading: tests/real/windows-policy.ps1) ----
+function Read-Lockout($Threshold, $Duration, $Window) {
+    $script:Raw = @{ Threshold = $Threshold; DurationSeconds = $Duration; WindowSeconds = $Window }
+    function Get-NgLockoutRaw { return $script:Raw }
+    $r = Get-NgLockout; if ($null -eq $r) { return 'refused' }; return "$($r.Threshold)/$($r.Duration)/$($r.Window)"
+}
+$script:LockoutReads = [ordered]@{
+    'whole minutes' = @('5/15/10', (Read-Lockout 5 900 600)); 'never locks' = @('0/30/30', (Read-Lockout 0 1800 1800))
+    'until an administrator unlocks' = @('refused', (Read-Lockout 5 -1 1800)); 'not whole minutes' = @('refused', (Read-Lockout 5 90 60))
+    'nothing read' = @('refused', (Read-Lockout $null $null $null)); 'one value missing' = @('refused', (Read-Lockout 5 900 $null))
+}
+
 # --- The fake system --------------------------------------------------------------------------------------------------
 function Reset-Fake {
     $script:Reg = @{}          # path -> @{ name -> @{ Type; Value } }
@@ -284,6 +296,8 @@ try {
         Check "result found with $name" applied (Result reason)
     }
 } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
+
+foreach ($name in $script:LockoutReads.Keys) { Check "lockout read: $name" $script:LockoutReads[$name][0] $script:LockoutReads[$name][1] }
 
 # Every reason the script can write is a plain word the app knows how to read.
 $reasons = [regex]::Matches((Get-Content (Join-Path $root 'windows/active-response/nixguard-harden.ps1') -Raw), "(?:Write-NgResult '(?:success|failure)' '|return ')([A-Za-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique

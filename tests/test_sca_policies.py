@@ -260,6 +260,21 @@ class ScaPolicies(unittest.TestCase):
         self.assertIn("Get-NetFirewallProfile -PolicyStore ActiveStore", checks[3002]["rules"][0])
         self.assertIn("Win32_OptionalFeature", checks[3006]["rules"][0])
 
+    def test_soc2_windows_sign_in_checks_match_no_translated_word(self):
+        # "net accounts" and "auditpol /get" print the words of the Windows display language: matching the English ones
+        # failed every other computer. Each check matches only what its own command prints; see tests/real/windows-policy.ps1
+        # in nixguard-agent-setup for a run on a real Windows.
+        checks = {c["id"]: c for c in yaml.safe_load((SCA / "sca_soc2_windows.yml").read_text())["checks"]}
+        for check_id, word in ((3003, "min-password-length="), (3004, "lockout-threshold="), (3005, "logon-success-and-failure-audited")):
+            with self.subTest(check=check_id):
+                [rule] = checks[check_id]["rules"]
+                command, _, patterns = rule.partition(" -> ")
+                self.assertTrue(command.startswith('c:powershell.exe -NoProfile -NonInteractive -Command "'), rule)
+                self.assertNotRegex(command, r"net(\.exe)? accounts|auditpol(\.exe)? /get")
+                self.assertIn(f"'{word}'", command)
+                for pattern in patterns.split(" && "):
+                    self.assertTrue(pattern[2:].startswith("^" + word), pattern)
+
     def test_soc2_linux_ssh_protocol_reads_what_sshd_runs_with(self):
         checks = {c["id"]: c for c in yaml.safe_load((SCA / "sca_soc2_linux.yml").read_text())["checks"]}
         # OpenSSH 7.4+ has no Protocol option, so a "Protocol 2" line in sshd_config is no test of anything.

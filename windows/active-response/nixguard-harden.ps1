@@ -49,17 +49,20 @@ function Remove-NgKeyIfEmpty([string]$Path) {
     if ($null -ne $key -and $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -LiteralPath $Path -ErrorAction SilentlyContinue }
 }
 
-# The local account lockout policy, as "net accounts" reports it (the same command the CIS and SOC 2 checks read):
-# @{ Threshold; Duration; Window } in attempts and minutes (Threshold 0: "Never"), or $null when it cannot be read
-# (net accounts' labels are English; other languages are refused rather than guessed).
+# The local account lockout policy: @{ Threshold; Duration; Window } in attempts and minutes (Threshold 0: never locks), or
+# $null when it cannot be read. As numbers from Windows itself, so it works in every display language ("net accounts"
+# prints translated words; until 2026-12-26 this read the English ones and refused every other Windows). WinNT:// of this
+# computer asks no domain. A lockout with no end (-1) or a time that is not whole minutes is refused rather than guessed:
+# "net accounts" could not put it back.
+function Get-NgLockoutRaw {
+    $c = [ADSI]('WinNT://' + $env:COMPUTERNAME + ',computer')
+    return @{ Threshold = $c.MaxBadPasswordsAllowed.Value; DurationSeconds = $c.AutoUnlockInterval.Value; WindowSeconds = $c.LockoutObservationInterval.Value }
+}
 function Get-NgLockout {
-    $out = (& net.exe accounts 2>$null | Out-String)
-    if ($LASTEXITCODE -ne 0) { return $null }
-    $r = @{}
-    if ($out -match '(?m)^Lockout threshold:\s+(\d+|Never)\s*$') { if ($Matches[1] -eq 'Never') { $r.Threshold = 0 } else { $r.Threshold = [int]$Matches[1] } } else { return $null }
-    if ($out -match '(?m)^Lockout duration \(minutes\):\s+(\d+)\s*$') { $r.Duration = [int]$Matches[1] } else { return $null }
-    if ($out -match '(?m)^Lockout observation window \(minutes\):\s+(\d+)\s*$') { $r.Window = [int]$Matches[1] } else { return $null }
-    return $r
+    try { $raw = Get-NgLockoutRaw } catch { return $null }
+    foreach ($v in $raw.Threshold, $raw.DurationSeconds, $raw.WindowSeconds) { if ($null -eq $v -or [string]$v -notmatch '^\d+$') { return $null } }
+    if ([int64]$raw.DurationSeconds % 60 -ne 0 -or [int64]$raw.WindowSeconds % 60 -ne 0) { return $null }
+    return @{ Threshold = [int]$raw.Threshold; Duration = [int]($raw.DurationSeconds / 60); Window = [int]($raw.WindowSeconds / 60) }
 }
 function Set-NgLockoutValue([string]$Setting, [int]$Value) {
     & net.exe accounts "/$($Setting):$Value" 2>&1 | Out-Null
