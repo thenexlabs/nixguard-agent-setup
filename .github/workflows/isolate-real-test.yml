@@ -2,10 +2,10 @@ name: Set up and isolate a real machine
 # Cuts GitHub's own throwaway machines (free for this public repository) off the network and brings them back, with a real
 # Wazuh agent on the machine and a real Wazuh manager in a Linux VM on it. No NixGuard server is contacted, and there is
 # no secret here. What it checks:
-# tests/real/isolate_real.py, tests/real/mac_files_real.py and tests/real/setup-offline.sh.
+# the SOC 2 sign-in checks on Windows, tests/real/isolate_real.py, tests/real/mac_files_real.py and tests/real/setup-offline.sh.
 on:
   pull_request:
-    paths: ['linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', '*/agent-automatic-setup.*', 'mac/config/**', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
+    paths: ['sca/sca_soc2_windows.yml', 'linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', '*/agent-automatic-setup.*', 'mac/config/**', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -83,6 +83,30 @@ jobs:
           # An allow rule that is there anyway: isolation has to win over it.
           New-NetFirewallRule -DisplayName 'CI listener' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8099 | Out-Null
           Get-Service WazuhSvc
+      - name: The SOC 2 sign-in checks, as the manager hears them
+        run: |
+          function On-Manager { (wsl -d Ubuntu-24.04 -u root -e bash /opt/nixguard-test/manager.sh @args) -join ';' }
+          $id = $null
+          for ($i = 0; $i -lt 40 -and -not $id; $i++) { if ((On-Manager agent ci-windows) -match '^(\d+) active') { $id = $Matches[1] } else { Start-Sleep 3 } }
+          if (-not $id) { throw 'the agent is not active' }
+          $logon = '{0CCE9215-69AE-11D9-BED3-505054503030}'
+          foreach ($case in @(8, 5, 'enable', 'passed'), @(7, 6, 'disable', 'failed')) {
+            net accounts "/minpwlen:$($case[0])" | Out-Null
+            net accounts "/lockoutthreshold:$($case[1])" | Out-Null
+            auditpol /set "/subcategory:$logon" /success:enable "/failure:$($case[2])" | Out-Null
+            Restart-Service WazuhSvc # the agent scans when it starts
+            $want = "3003 $($case[3]);3004 $($case[3]);3005 $($case[3])"
+            for ($i = 0; $i -lt 60; $i++) {
+              $got = ((On-Manager sca $id nixguard_soc2_windows_v1) -split ';' | Where-Object { $_ -match '^300[345] ' } | Sort-Object) -join ';'
+              if ($got -eq $want) { break }
+              Start-Sleep 3
+            }
+            if ($got -ne $want) { Get-Content 'C:\Program Files (x86)\ossec-agent\ossec.log' -Tail 40; throw "wanted $want, the manager has $got" }
+            "the manager has $got"
+          }
+          # As the machine was, for the next step.
+          net accounts /lockoutthreshold:10 | Out-Null
+          net accounts /minpwlen:0 | Out-Null
       - name: Isolate and release this machine
         run: |
           $env:NIXGUARD_TEST_VM = '["wsl.exe","-d","Ubuntu-24.04","-u","root","-e","bash","-s"]'
