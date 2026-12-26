@@ -1,0 +1,23 @@
+name: Windows sign-in checks on a real Windows
+# Runs on GitHub's own throwaway machines (free for this public repository). Nothing is contacted and there is no secret
+# here. What it checks: tests/real/windows-policy.ps1.
+on:
+  pull_request:
+    paths: ['sca/sca_soc2_windows.yml', 'windows/active-response/nixguard-harden.ps1', 'tests/real/windows-policy.ps1', '.github/workflows/windows-policy-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # Windows PowerShell, because that is what customers have.
+      - name: Set the policy, run the checks, fix it and put it back
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\real\windows-policy.ps1

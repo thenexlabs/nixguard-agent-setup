@@ -358,8 +358,8 @@ turns a security feature off and never touches user files.
 Refusal reasons, all leaving the endpoint unchanged: `managed-by-policy` (Windows: on a domain member, a group policy
 value is already set to something else, so a local change would not last), `managed-by-profile` (macOS: a
 configuration profile owns the setting), `domain-controller`, `other-antivirus`, `defender-unavailable`,
-`legacy-smb-in-use`, `state-unknown` (the current setting could not be read, for example `net accounts` on a non-English
-Windows), `needs-person`, `encrypting`, `not-installed`, `unsupported-os`. `change-failed`: Windows or macOS refused a
+`legacy-smb-in-use`, `state-unknown` (the current setting could not be read, or could not be put back exactly),
+`needs-person`, `encrypting`, `not-installed`, `unsupported-os`. `change-failed`: Windows or macOS refused a
 write half way, and what that run changed was put back. `timed-out`: the Windows script did not finish in 150 s.
 
 Left out on purpose: macOS screen lock (since macOS 10.13 only the user or a configuration profile can set "require
@@ -370,7 +370,10 @@ local user may choose next).
 Checks: `pwsh -NoProfile -File tests/windows-harden.test.ps1` (PowerShell 7 on any OS; fakes replace every function
 that reads or changes Windows), `python3 -m unittest tests.test_windows_harden_launcher`, `bash
 tests/mac-harden.test.sh` (fake `defaults`, `socketfilterfw`, `spctl`, `sysadminctl`, `fdesetup`). Applying every fix
-and undoing it must leave the fake system exactly as it was. Not yet run on a real Windows or Mac endpoint.
+and undoing it must leave the fake system exactly as it was. On a real Windows Server 2022 and 2025
+(`.github/workflows/windows-policy-test.yml`, `tests/real/windows-policy.ps1`): the account lockout fix and its undo, and
+the SOC 2 checks 3003 to 3005 with each setting on both sides of its limit. The other fixes have not run on a real Windows
+or Mac endpoint in a test.
 
 ### Self-healing security patches (Linux: Debian and Ubuntu)
 

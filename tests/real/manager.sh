@@ -3,6 +3,7 @@
 # machine. The only account it uses is the one every fresh Wazuh install ships with, on an API nobody else can reach.
 #   manager.sh install <version> <rules file>    manager.sh send <agent id> <script> <arguments as JSON>
 #   manager.sh scan <agent id>    manager.sh files    manager.sh seen <location> <text>
+#   manager.sh sca <agent id> <policy id>   prints "<check> <result>" lines
 #   manager.sh agent <name>   prints "<id> <status>"      manager.sh alerts <run id>   prints "<rule> <reason>" lines
 set -eu
 API=https://127.0.0.1:55000
@@ -35,6 +36,9 @@ case "$1" in
     agent)
         api GET "/agents?name=$2&select=id,status" | python3 -c 'import json, sys
 for a in json.load(sys.stdin)["data"]["affected_items"]: print(a["id"], a["status"])' ;;
+    sca)
+        api GET "/sca/$2/checks/$3?limit=100&select=id,result" | python3 -c 'import json, sys
+for c in json.load(sys.stdin).get("data", {}).get("affected_items", []): print(c["id"], c["result"])' ;;
     send)
         # The same call the NixGuard app makes (nix-chat app/api/lib/hostIsolation.ts, deliver).
         api PUT "/active-response?agents_list=$2" "{\"command\":\"$3\",\"arguments\":$4}" ;;

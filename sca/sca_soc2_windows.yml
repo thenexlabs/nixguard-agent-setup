@@ -1,8 +1,14 @@
 #
 # NixGuard SOC 2 Readiness Assessment Policy for Windows
 #
+# Version: 1.3 (2026-12-26: 3003-3005 read numbers from Windows; the English words they matched before are translated on
+#   any other Windows, so the three always failed there)
 # Version: 1.2 (2026-12-19: 3002 and 3006 run one PowerShell command each; their old second "c:" was read as a pattern)
 # Version: 1.1 (2026-12-15: checks 3003-3005 read the real settings: net accounts, auditpol)
+#
+# The same file is in nixguard-agent-setup and nixguard-free-agent-setup (sca/), nixguard-server-scripts
+# (playbook-scripts/compliance/soc2/) and nixguard-desktop (assets/). Change it in nixguard-agent-setup, whose tests run
+# it on a real Windows, then copy it to the others with a new version number.
 #
 
 policy:
@@ -45,9 +51,10 @@ checks:
     compliance:
       - tsc: ["CC6.2"]
     rules:
-      # The real local policy, as "net accounts" reports it (Windows keeps it in the SAM, not in the registry; the old
-      # MinPwdLen value under Policies\Network is a Windows 9x setting that nothing sets). English Windows output.
-      - 'c:net.exe accounts -> n:^Minimum password length:\s+(\d+) compare >= 8'
+      # The real local policy as a number, from the same place "net accounts" reads it (Windows keeps it in the SAM, not in
+      # the registry). Windows shows it on every local account, so any one will do. WinNT:// of this computer asks no domain.
+      # An error prints no number, so the check fails.
+      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$u = ([ADSI](''WinNT://'' + $env:COMPUTERNAME + '',computer'')).Children | Where-Object { $_.SchemaClassName -eq ''User'' } | Select-Object -First 1; ''min-password-length='' + $u.MinPasswordLength.Value" -> n:^min-password-length=(\d+) compare >= 8'
     condition: "all"
 
   - id: 3004
@@ -57,9 +64,8 @@ checks:
     compliance:
       - tsc: ["CC6.2"]
     rules:
-      # The real local policy, as "net accounts" reports it ("Never" when the threshold is 0, so no number matches).
-      - 'c:net.exe accounts -> n:^Lockout threshold:\s+(\d+) compare > 0'
-      - 'c:net.exe accounts -> n:^Lockout threshold:\s+(\d+) compare <= 5'
+      # Read like 3003. 0 means that an account is never locked. Both patterns must hold for the one line it prints.
+      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$u = ([ADSI](''WinNT://'' + $env:COMPUTERNAME + '',computer'')).Children | Where-Object { $_.SchemaClassName -eq ''User'' } | Select-Object -First 1; ''lockout-threshold='' + $u.MaxBadPasswordsAllowed.Value" -> n:^lockout-threshold=(\d+) compare > 0 && n:^lockout-threshold=(\d+) compare <= 5'
     condition: "all"
 
   - id: 3005
@@ -69,8 +75,10 @@ checks:
     compliance:
       - tsc: ["CC7.1", "CC7.2"]
     rules:
-      # Wazuh's own CIS policy reads it the same way (check 26148).
-      - 'c:auditpol.exe /get /subcategory:"Logon" -> r:Success and Failure'
+      # "auditpol /backup" ends each line with the setting as a number (1 success, 2 failure, 3 both). The line is found by
+      # the Logon subcategory's GUID, not by column names: names and settings are in the language of Windows. The computer's
+      # own line comes before any set for one user. The file is removed again.
+      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$f = Join-Path $env:TEMP (''nixguard-audit-'' + [guid]::NewGuid().ToString(''N'') + ''.csv''); try { auditpol.exe /backup /file:$f | Out-Null; $l = Get-Content -LiteralPath $f -ErrorAction Stop | Select-String -SimpleMatch ''{0CCE9215-69AE-11D9-BED3-505054503030}'' | Select-Object -First 1; if ([string]$l -match '',3\s*$'') { ''logon-success-and-failure-audited'' } } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }" -> r:^logon-success-and-failure-audited$'
     condition: "all"
 
   - id: 3006

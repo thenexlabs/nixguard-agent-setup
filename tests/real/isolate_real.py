@@ -265,10 +265,14 @@ def main():
 
     run, alert = send(agent, "nixguard-isolate-host", MANAGER, None, "60")
     if check("isolate a second time", alert == "100926 isolated", alert):
-        drop_rules()
+        for _ in range(2): # the timer may run in this very moment and put them back at once; after that it is a whole tick away
+            drop_rules()
+            opened = wait(20, lambda: tcp(*OUTSIDE[0]))
+            if opened:
+                break
         if not WINDOWS: # reloading pf.conf changed the main rules too, and a release must not undo that
             before_firewall = firewall()
-        check("without the rules the network is open", wait(20, lambda: tcp(*OUTSIDE[0])))
+        check("without the rules the network is open", opened)
         started = time.time()
         check("the timer puts the rules back by itself", wait(TICK + 90, lambda: not tcp(*OUTSIDE[0]) and not tcp(*OUTSIDE[1])), f"{time.time() - started:.0f} s")
         time.sleep(20 if WINDOWS else 5) # the timer is reading back what it loaded
