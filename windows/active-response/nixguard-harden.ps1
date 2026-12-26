@@ -55,8 +55,9 @@ function Remove-NgKeyIfEmpty([string]$Path) {
 # computer asks no domain. A lockout with no end (-1) or a time that is not whole minutes is refused rather than guessed:
 # "net accounts" could not put it back.
 function Get-NgLockoutRaw {
-    $c = [ADSI]('WinNT://' + $env:COMPUTERNAME + ',computer')
-    return @{ Threshold = $c.MaxBadPasswordsAllowed.Value; DurationSeconds = $c.AutoUnlockInterval.Value; WindowSeconds = $c.LockoutObservationInterval.Value }
+    # Windows shows the computer's policy on every local account, so any one will do.
+    $u = ([ADSI]('WinNT://' + $env:COMPUTERNAME + ',computer')).Children | Where-Object { $_.SchemaClassName -eq 'User' } | Select-Object -First 1
+    return @{ Threshold = $u.MaxBadPasswordsAllowed.Value; DurationSeconds = $u.AutoUnlockInterval.Value; WindowSeconds = $u.LockoutObservationInterval.Value }
 }
 function Get-NgLockout {
     try { $raw = Get-NgLockoutRaw } catch { return $null }

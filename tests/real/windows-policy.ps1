@@ -80,5 +80,11 @@ Check 'and check 3004 passes' passed (Get-Verdict 3004)
 Invoke-FixWinAccountLockout 'undo' | Out-Null
 Check 'undo puts it back' '10/12/10' (Read-Policy)
 
+# Locked until an administrator unlocks it: net accounts prints Never, and could not put it back, so the fix stays out.
+Set-Accounts /lockoutduration:0
+$never = Get-NgLockoutRaw
+Write-Host "   a lockout with no end reads as [$($never.DurationSeconds)] seconds"
+Check 'a lockout with no end is refused, or read as what it is' True ((Read-Policy) -in 'unread', '10/0/10')
+
 if ($script:Fails) { Write-Host "windows-policy: $($script:Fails) failed"; exit 1 }
 Write-Host 'windows-policy: all passed'

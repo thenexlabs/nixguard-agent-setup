@@ -52,8 +52,9 @@ checks:
       - tsc: ["CC6.2"]
     rules:
       # The real local policy as a number, from the same place "net accounts" reads it (Windows keeps it in the SAM, not in
-      # the registry). WinNT:// of this computer asks no domain. An error prints no number, so the check fails.
-      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$c = [ADSI](''WinNT://'' + $env:COMPUTERNAME + '',computer''); ''min-password-length='' + $c.MinPasswordLength.Value" -> n:^min-password-length=(\d+) compare >= 8'
+      # the registry). Windows shows it on every local account, so any one will do. WinNT:// of this computer asks no domain.
+      # An error prints no number, so the check fails.
+      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$u = ([ADSI](''WinNT://'' + $env:COMPUTERNAME + '',computer'')).Children | Where-Object { $_.SchemaClassName -eq ''User'' } | Select-Object -First 1; ''min-password-length='' + $u.MinPasswordLength.Value" -> n:^min-password-length=(\d+) compare >= 8'
     condition: "all"
 
   - id: 3004
@@ -64,7 +65,7 @@ checks:
       - tsc: ["CC6.2"]
     rules:
       # Read like 3003. 0 means that an account is never locked. Both patterns must hold for the one line it prints.
-      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$c = [ADSI](''WinNT://'' + $env:COMPUTERNAME + '',computer''); ''lockout-threshold='' + $c.MaxBadPasswordsAllowed.Value" -> n:^lockout-threshold=(\d+) compare > 0 && n:^lockout-threshold=(\d+) compare <= 5'
+      - 'c:powershell.exe -NoProfile -NonInteractive -Command "$u = ([ADSI](''WinNT://'' + $env:COMPUTERNAME + '',computer'')).Children | Where-Object { $_.SchemaClassName -eq ''User'' } | Select-Object -First 1; ''lockout-threshold='' + $u.MaxBadPasswordsAllowed.Value" -> n:^lockout-threshold=(\d+) compare > 0 && n:^lockout-threshold=(\d+) compare <= 5'
     condition: "all"
 
   - id: 3005

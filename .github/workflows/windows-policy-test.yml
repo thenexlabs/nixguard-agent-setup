@@ -21,19 +21,3 @@ jobs:
       - name: Set the policy, run the checks, fix it and put it back
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\real\windows-policy.ps1
-      - name: Which way of reading works (temporary)
-        if: always()
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Continue'
-          net accounts
-          foreach ($path in ("WinNT://$env:COMPUTERNAME,computer"), "WinNT://$env:COMPUTERNAME") {
-            $c = [ADSI]$path
-            Write-Host "== $path class $($c.SchemaClassName)"
-            foreach ($n in 'MinPasswordLength','MaxBadPasswordsAllowed','AutoUnlockInterval','LockoutObservationInterval') {
-              try { $v = $c.psbase.Properties[$n].Value; Write-Host "$n props: [$v] $(if ($null -ne $v) { $v.GetType().FullName })" } catch { Write-Host "$n props threw $_" }
-              try { $v = $c.psbase.InvokeGet($n); Write-Host "$n invokeget: [$v] $(if ($null -ne $v) { $v.GetType().FullName })" } catch { Write-Host "$n invokeget threw $_" }
-              try { $v = $c.$n; Write-Host "$n member: $($v.GetType().FullName) first [$($v[0])]" } catch { Write-Host "$n member threw $_" }
-              try { $v = $c.$n.Value; Write-Host "$n member.Value: $($v.GetType().FullName)" } catch { Write-Host "$n member.Value threw $_" }
-            }
-          }
