@@ -124,5 +124,8 @@ check("another look without a change raises nothing", looked and manager("files"
 # The list of start-up items is sent every 10 minutes.
 check("a new start-up item is in the list the manager gets",
       wait(780, lambda: int(manager("seen", "nixguard-mac-persistence", "com.example.ci-agent.plist") or 0) > 0, every=20))
+# When a check above fails: whether the agent said that it may have dropped events, and when.
+with open(LOG, encoding="utf-8", errors="replace") as f:
+    print("\n".join(line.strip()[:220] for line in f if "buffer" in line or "scan ended" in line or "scan started" in line or "rootcheck scan" in line))
 print(f"\n{failures} failed" if failures else "\nall passed")
 sys.exit(1 if failures else 0)
