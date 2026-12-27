@@ -13,11 +13,12 @@ $f.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;S-1-3-
 function New-Log { (New-Object IO.FileStream($l, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $f)).Dispose() }
 New-Log
 try { New-Log; Check 'a name that is taken is refused' $false } catch { Check 'a name that is taken is refused' $true }
+$ErrorActionPreference = 'Continue'
 & { 'hello'; whoami.exe /nosuch } *> $l
 "dir:  $((Get-Acl $d).Sddl)"; "file: $((Get-Acl $l).Sddl)"
 Check 'the folder belongs to the administrators' ((Get-Acl $d).Sddl -like 'O:BA*')
 Check 'the file belongs to the administrators' ((Get-Acl $l).Sddl -like 'O:BA*')
-Check 'writing kept the rules of the file' ((Get-Acl $l).Sddl -like "*$sid*" -and -not (Get-Acl $l).AreAccessRulesProtected -eq $false)
+Check 'writing kept the rules of the file' ((Get-Acl $l).Sddl -like "*$sid*" -and (Get-Acl $l).AreAccessRulesProtected)
 Check 'text comes back' ([IO.File]::ReadAllText($l).StartsWith('hello'))
 $node = (Get-Command node).Source
 function As($user, $exe, $arguments) {

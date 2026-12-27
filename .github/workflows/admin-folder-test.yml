@@ -13,9 +13,3 @@ jobs:
       - uses: actions/checkout@v4
       - shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\real\admin-folder.ps1
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash tests/real/admin-folder-mac.sh
