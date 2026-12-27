@@ -476,8 +476,9 @@ class MacosSoc2Install(unittest.TestCase):
         (self.bin / name).chmod(0o755)
 
     def curl(self, policy):
-        """curl gives a script for *.sh and runs `policy` for the SOC 2 policy; the file to write is $3."""
-        self.fake("curl", f'case "$4" in *.sh) echo "true" > "$3";; */main/sca/sca_soc2_macos.yml) {policy};; *) exit 22;; esac')
+        """curl gives a script for *.sh and runs `policy` for the SOC 2 policy; the file to write is $out."""
+        self.fake("curl", 'while [ $# -gt 1 ]; do if [ "$1" = -o ]; then out=$2; fi; shift; done\n'
+                  f'case "$1" in *.sh) echo "true" > "$out";; */main/sca/sca_soc2_macos.yml) {policy};; *) exit 22;; esac')
 
     def run_script(self, script):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "CALLS": str(self.root / "calls")}
@@ -489,14 +490,17 @@ class MacosSoc2Install(unittest.TestCase):
         self.assertIn('if [ "$SOC2" = true ]; then\n    install_soc2_policy\nfi', text)
         url = re.search(r'^SOC2_POLICY_URL=.*$', text, re.M).group()
         function = re.search(r"^install_soc2_policy\(\) \{\n.*?^\}$", text, re.M | re.S).group()
+        patient = re.search(r"^WAITED=0\npatient\(\) \{.*?^\}$", text, re.M | re.S).group()
+        # Waiting only moves bash's own clock on, so the test does not take the minutes the setup may.
+        sleep = "sleep() { SECONDS=$((SECONDS + $1)); }"
         # The setup's own error handling: a failure that reaches the trap removes the agent.
-        return self.run_script(f"set -e\nset -E\ntrap 'echo AGENT-REMOVED' ERR\n{url}\n{function}\ninstall_soc2_policy\necho setup-goes-on")
+        return self.run_script(f"set -e\nset -E\ntrap 'echo AGENT-REMOVED' ERR\n{sleep}\n{patient}\n{url}\n{function}\ninstall_soc2_policy\necho setup-goes-on\necho waited $SECONDS")
 
     def calls(self):
         return (self.root / "calls").read_text()
 
     def test_setup_installs_the_policy(self):
-        self.curl(f'cp "{SCA}/sca_soc2_macos.yml" "$3"')
+        self.curl(f'cp "{SCA}/sca_soc2_macos.yml" "$out"')
         out = self.setup_step().stdout
         self.assertIn("setup-goes-on", out)
         self.assertEqual(self.policy.read_text(), (SCA / "sca_soc2_macos.yml").read_text())
@@ -504,8 +508,23 @@ class MacosSoc2Install(unittest.TestCase):
         self.assertIn("chown root:wazuh", self.calls())
         self.assertEqual([f.name for f in self.sca.iterdir()], ["sca_soc2_macos.yml"])
 
+    def test_setup_waits_for_a_busy_server(self):
+        self.curl(f'echo try >> "$CALLS"; [ "$(grep -c try "$CALLS")" -ge 5 ] || exit 22; cp "{SCA}/sca_soc2_macos.yml" "$out"')
+        out = self.setup_step().stdout
+        self.assertEqual(out.count("Trying again in"), 4)
+        self.assertIn("Installed the NixGuard SOC 2 policy.", out)
+        self.assertEqual(self.policy.read_text(), (SCA / "sca_soc2_macos.yml").read_text())
+
+    def test_setup_stops_waiting_after_four_minutes(self):
+        self.curl("exit 22")
+        out = self.setup_step().stdout
+        waited = int(re.search(r"^waited (\d+)$", out, re.M).group(1))
+        self.assertGreater(waited, 120)
+        self.assertLessEqual(waited, 245)
+        self.assertIn("setup-goes-on", out)
+
     def test_setup_goes_on_when_the_policy_cannot_be_installed(self):
-        for failure in ("exit 22", 'printf "policy" > "$3"; exit 18', 'echo "<html>proxy login</html>" > "$3"'):
+        for failure in ("exit 22", 'printf "policy" > "$out"; exit 18', 'echo "<html>proxy login</html>" > "$out"'):
             with self.subTest(failure=failure):
                 self.curl(failure)
                 out = self.setup_step().stdout
@@ -525,7 +544,7 @@ class MacosSoc2Install(unittest.TestCase):
         return done.stdout
 
     def test_update_refreshes_the_policy_only_where_installed(self):
-        self.curl('echo "policy:" > "$3"')
+        self.curl('echo "policy:" > "$out"')
         self.update()
         self.assertFalse(self.policy.exists())
         self.policy.write_text("old")
