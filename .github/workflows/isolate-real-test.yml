@@ -2,10 +2,10 @@ name: Set up and isolate a real machine
 # Cuts GitHub's own throwaway machines (free for this public repository) off the network and brings them back, with a real
 # Wazuh agent on the machine and a real Wazuh manager in a Linux VM on it. No NixGuard server is contacted, and there is
 # no secret here. What it checks:
-# the SOC 2 sign-in checks on Windows, tests/real/isolate_real.py, tests/real/mac_files_real.py and tests/real/setup-offline.sh.
+# the SOC 2 sign-in checks on Windows, tests/real/windows-update.ps1, tests/real/isolate_real.py, tests/real/mac_files_real.py and tests/real/setup-offline.sh.
 on:
   pull_request:
-    paths: ['sca/sca_soc2_windows.yml', 'linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', '*/agent-automatic-setup.*', 'mac/config/**', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
+    paths: ['sca/sca_soc2_windows.yml', 'linux/active-response/nixguard-*-host.sh', 'mac/active-response/nixguard-*-host.sh', '*/agent-automatic-setup.*', 'windows/update-active-response.ps1', 'mac/config/**', 'windows/active-response/nixguard-*-host.py', 'manager/**', 'tests/real/**', '.github/workflows/isolate-real-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -83,6 +83,9 @@ jobs:
           # An allow rule that is there anyway: isolation has to win over it.
           New-NetFirewallRule -DisplayName 'CI listener' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8099 | Out-Null
           Get-Service WazuhSvc
+      # Before the sign-in checks, which then run from the refreshed file.
+      - name: Update this machine as a customer does
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/real/windows-update.ps1 -Head $env:HEAD
       - name: The SOC 2 sign-in checks, as the manager hears them
         run: |
           function On-Manager { (wsl -d Ubuntu-24.04 -u root -e bash /opt/nixguard-test/manager.sh @args) -join ';' }
@@ -142,7 +145,8 @@ jobs:
           mkdir -p "$HOME/lima" && tar -xzf lima.tgz -C "$HOME/lima"
           echo "$HOME/lima/bin" >> "$GITHUB_PATH"; export PATH="$HOME/lima/bin:$PATH"
           # vzNAT: the VM gets an address of its own that this Mac reaches over a network interface, not over loopback.
-          limactl start --tty=false --name=vm --vm-type=vz --network=vzNAT --cpus=3 --memory=6 --mount-none --containerd=none template:ubuntu-24.04
+          # Lima gives a VM 10 minutes to start, which GitHub's Macs do not always make.
+          limactl start --timeout=30m --tty=false --name=vm --vm-type=vz --network=vzNAT --cpus=3 --memory=6 --mount-none --containerd=none template:ubuntu-24.04
           vm() { limactl shell --workdir / vm sudo bash -c "$1"; }
           vm 'ip -4 -br addr'
           ip=$(limactl shell --workdir / vm ip -4 -br addr show lima0 | awk '{ sub("/.*", "", $3); print $3 }')

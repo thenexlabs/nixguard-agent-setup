@@ -85,8 +85,9 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
 re-running setup reinstalls (and re-enrolls) the agent. To get new versions of `nixguard-remediate`,
 `nixguard-unblock-ip`, `nixguard-harden` (Linux, macOS and Windows), (Linux) `nixguard-patch`, (Windows) `nixguard-encryption` and `nixguard-protection`, and `nixguard-isolate-host` and `nixguard-release-host` onto an endpoint that is already enrolled, run the update script for its platform (as root or
-Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart. On Linux and macOS it also refreshes the SOC 2
-checks where setup installed them (`--soc2`); the agent loads those at its next restart.
+Administrator). It replaces only those scripts; the agent keeps its ID and needs no restart. It also refreshes the SOC 2
+checks where setup installed them (`--soc2`, `-soc2` on Windows); the agent loads those at its next restart ("Re-scan now" in
+NixGuard's Hardening tab restarts it).
 
 | Platform | Command |
 | --- | --- |
