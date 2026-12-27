@@ -61,12 +61,27 @@ FIM_CONF_URL="${REPO_BASE_URL}/config/fim.conf"
 # What could not be downloaded or done; said at the end instead of a green tick.
 MISSED=()
 
+# How long the setup has spent on downloads that failed, waits included. Up to 4 minutes for the whole setup: a server that
+# is busy (GitHub answers "too many requests" to a whole office at once) mostly answers again within one or two.
+WAITED=0
+patient() { # <command that downloads>: again until it works or the time is up
+    local wait=3 since
+    while :; do
+        since=$SECONDS
+        "$@" && return 0
+        if [ $((WAITED + SECONDS - since + wait)) -gt 240 ]; then WAITED=$((WAITED + SECONDS - since)); return 1; fi
+        echo "The download server did not answer. Trying again in $wait seconds..." >&2
+        sleep "$wait"
+        WAITED=$((WAITED + SECONDS - since)); wait=$((wait * 2 > 60 ? 60 : wait * 2))
+    done
+}
+
 # <address> <file> <mode> <what is missing without it>. A failed download never leaves a half-written file or an error
 # page in place, and never ends the setup.
 fetch() {
     local tmp
     tmp=$(mktemp)
-    if curl -fsSL --retry 3 --retry-delay 2 -o "$tmp" "$1" && [ -s "$tmp" ] && { [[ "$2" != *.sh ]] || bash -n "$tmp"; } \
+    if patient curl -fsSL --connect-timeout 30 -o "$tmp" "$1" && [ -s "$tmp" ] && { [[ "$2" != *.sh ]] || bash -n "$tmp"; } \
         && install -m "$3" -o root -g wazuh "$tmp" "$2"; then
         rm -f "$tmp"
     else
@@ -88,7 +103,7 @@ download_agent() {
     esac
     AGENT_PKG=$(mktemp -d)/wazuh-agent.pkg
     echo "Downloading the agent..."
-    if ! curl -fsSL --retry 3 --retry-delay 2 -o "$AGENT_PKG" "$WAZUH_PKG_URL"; then
+    if ! patient curl -fsSL --connect-timeout 30 -o "$AGENT_PKG" "$WAZUH_PKG_URL"; then
         echo "ERROR: could not download the agent from packages.wazuh.com. Nothing on this Mac was changed." >&2
         echo "Check the internet connection, then run the same command again." >&2
         exit 1
@@ -289,7 +304,7 @@ install_soc2_policy() {
     local scaDir="/Library/Ossec/ruleset/sca"
     local tmp
     if tmp=$(mktemp "$scaDir/.sca_soc2_macos.XXXXXX") \
-        && curl -fsSL -o "$tmp" "$SOC2_POLICY_URL" && grep -q '^policy:' "$tmp" \
+        && patient curl -fsSL --connect-timeout 30 -o "$tmp" "$SOC2_POLICY_URL" && grep -q '^policy:' "$tmp" \
         && chown root:wazuh "$tmp" && chmod 640 "$tmp" && mv -f "$tmp" "$scaDir/sca_soc2_macos.yml"; then
         echo "Installed the NixGuard SOC 2 policy."
     else

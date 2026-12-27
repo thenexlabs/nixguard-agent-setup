@@ -25,16 +25,26 @@ $configPath = $ossecAgentPath + "\\ossec.conf"
 # What could not be downloaded or built; said at the end instead of a plain success.
 $script:missed = @()
 
-# Downloads one file, in three tries. $false, and nothing left behind, when it could not.
+# How long the setup has spent on downloads that failed, waits included. Up to 4 minutes for the whole setup: a server that
+# is busy (GitHub answers "too many requests" to a whole office at once) mostly answers again within one or two.
+$script:waited = 0
+
+# Downloads one file, again until it works or that time is up. $false, and nothing left behind, when it could not.
 function Get-NixGuardFile([string]$url, [string]$path) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    foreach ($try in 1..3) {
+    $wait = 3
+    while ($true) {
+        $since = Get-Date
         try {
             Invoke-WebRequest -Uri $url -OutFile $path -UseBasicParsing -ErrorAction Stop
             if ((Get-Item -LiteralPath $path).Length -gt 0) { return $true }
             $problem = 'the file is empty'
         } catch { $problem = $_.Exception.Message }
-        if ($try -lt 3) { Start-Sleep -Seconds 3 }
+        $lost = ((Get-Date) - $since).TotalSeconds
+        if ($script:waited + $lost + $wait -gt 240) { $script:waited += $lost; break }
+        Write-Host "The download server did not answer. Trying again in $wait seconds..."
+        Start-Sleep -Seconds $wait
+        $script:waited += $lost + $wait; $wait = [Math]::Min($wait * 2, 60)
     }
     Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     Write-Warning "Could not download ${url}: $problem"

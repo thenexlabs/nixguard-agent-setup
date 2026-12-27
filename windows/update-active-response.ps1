@@ -14,13 +14,22 @@ if (-not (Test-Path $destDir)) { throw "$destDir not found: install the NixGuard
 if (-not (Get-Command py -ErrorAction SilentlyContinue)) { throw "Python (py) not found: re-run agent-automatic-setup.ps1." }
 py -m pip install --quiet pyinstaller
 
+# A busy server (GitHub answers "too many requests" to a whole office at once) mostly answers again within a minute or two.
+function Get-File([string]$url, [string]$path) {
+    foreach ($wait in 3, 6, 12, 24, 48, 0) {
+        try { Invoke-WebRequest -Uri $url -OutFile $path -UseBasicParsing -ErrorAction Stop; return } catch { if (-not $wait) { throw } }
+        Write-Host "The download server did not answer. Trying again in $wait seconds..."
+        Start-Sleep -Seconds $wait
+    }
+}
+
 $work = Join-Path -Path $env:TEMP -ChildPath ("nixguard-ar-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Set-Location -Path $work
     # nixguard-harden.ps1 first, through a temp file, so a failed download never leaves a half-written script.
     $ps1 = Join-Path -Path $work -ChildPath 'nixguard-harden.ps1'
-    Invoke-WebRequest -Uri "$baseUrl/nixguard-harden.ps1" -OutFile $ps1 -UseBasicParsing
+    Get-File "$baseUrl/nixguard-harden.ps1" $ps1
     $parseErrors = $null
     [System.Management.Automation.Language.Parser]::ParseFile($ps1, [ref]$null, [ref]$parseErrors) | Out-Null
     if ($parseErrors.Count -gt 0) { throw "nixguard-harden.ps1 did not parse; the installed copy (if any) is unchanged." }
@@ -28,7 +37,7 @@ try {
     Write-Host "Updated $destDir\nixguard-harden.ps1"
     foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-harden', 'nixguard-release-host', 'nixguard-isolate-host')) {
         $source = Join-Path -Path $work -ChildPath "$name.py"
-        Invoke-WebRequest -Uri "$baseUrl/$name.py" -OutFile $source -UseBasicParsing
+        Get-File "$baseUrl/$name.py" $source
         py -m PyInstaller -F $source | Out-Null
         $exe = Join-Path -Path $work -ChildPath "dist\$name.exe"
         if (-not (Test-Path $exe)) { throw "Building $name.exe failed; the installed copy (if any) is unchanged." }

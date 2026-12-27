@@ -17,7 +17,7 @@ command -v jq >/dev/null 2>&1 || echo "WARNING: jq is missing; nixguard-remediat
 for script in nixguard-remediate.sh nixguard-unblock-ip.sh nixguard-harden.sh nixguard-release-host.sh nixguard-isolate-host.sh; do
     tmp=$(mktemp)
     # Download to a temp file first, so a failed download never leaves a half-written script in place.
-    if curl -fsSL -o "$tmp" "$BASE_URL/$script" && bash -n "$tmp"; then
+    if curl -fsSL --retry 7 --retry-max-time 180 -o "$tmp" "$BASE_URL/$script" && bash -n "$tmp"; then
         install -m 750 -o root -g wazuh "$tmp" "$AR_DIR/$script"
         echo "Updated $AR_DIR/$script"
     else
@@ -30,7 +30,7 @@ done
 SCA_DIR="/Library/Ossec/ruleset/sca"
 if [ -f "$SCA_DIR/sca_soc2_macos.yml" ]; then
     tmp=$(mktemp)
-    if curl -fsSL -o "$tmp" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_macos.yml" && grep -q '^policy:' "$tmp"; then
+    if curl -fsSL --retry 7 --retry-max-time 180 -o "$tmp" "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_macos.yml" && grep -q '^policy:' "$tmp"; then
         install -m 640 -o root -g wazuh "$tmp" "$SCA_DIR/sca_soc2_macos.yml"
         echo "Updated $SCA_DIR/sca_soc2_macos.yml (loads at the agent's next restart)"
     else

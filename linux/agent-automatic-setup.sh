@@ -32,12 +32,27 @@ AGENT_NAME="$2"
 # What could not be downloaded; said at the end instead of a plain success.
 MISSED=()
 
+# How long the setup has spent on downloads that failed, waits included. Up to 4 minutes for the whole setup: a server that
+# is busy (GitHub answers "too many requests" to a whole office at once) mostly answers again within one or two.
+WAITED=0
+patient() { # <command that downloads>: again until it works or the time is up
+    local wait=3 since
+    while :; do
+        since=$SECONDS
+        "$@" && return 0
+        if [ $((WAITED + SECONDS - since + wait)) -gt 240 ]; then WAITED=$((WAITED + SECONDS - since)); return 1; fi
+        echo "The download server did not answer. Trying again in $wait seconds..." >&2
+        sleep "$wait"
+        WAITED=$((WAITED + SECONDS - since)); wait=$((wait * 2 > 60 ? 60 : wait * 2))
+    done
+}
+
 # <address> <file> <mode> <what is missing without it>. A failed download never leaves an empty file in place, and never
 # ends the setup.
 fetch() {
     local tmp
     tmp=$(mktemp)
-    if wget -q --tries=3 --timeout=30 -O "$tmp" "$1" && [ -s "$tmp" ] && { [[ "$2" != *.sh ]] || bash -n "$tmp"; } \
+    if patient wget -q --tries=1 --timeout=30 -O "$tmp" "$1" && [ -s "$tmp" ] && { [[ "$2" != *.sh ]] || bash -n "$tmp"; } \
         && sudo install -m "$3" -o root -g wazuh "$tmp" "$2"; then
         rm -f "$tmp"
     else
@@ -259,7 +274,7 @@ download_agent() {
         *) echo "Error: Unsupported distribution: $distro" >&2; exit 1 ;;
     esac
     AGENT_PKG=$(mktemp -d)/$pkg
-    if ! wget -q --tries=3 --timeout=30 -O "$AGENT_PKG" "$url"; then
+    if ! patient wget -q --tries=1 --timeout=30 -O "$AGENT_PKG" "$url"; then
         echo "ERROR: could not download the agent from packages.wazuh.com. The agent that was here, if any, is untouched." >&2
         echo "Check the internet connection, then run the same command again." >&2
         exit 1
