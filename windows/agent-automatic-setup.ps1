@@ -58,7 +58,7 @@ function Install-NixGuardProgram([string]$name, [string]$what) {
     $target = Join-Path $destDir "$name.exe"
     Remove-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
     if (Get-NixGuardFile "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response/$name.py" $source) {
-        py -m PyInstaller -F $source | Out-Host
+        & $python -m PyInstaller -F $source | Out-Host
         if (Test-Path -LiteralPath $built) { Move-Item -LiteralPath $built -Destination $target -Force }
     }
     if (-not (Test-Path -LiteralPath $target)) { $script:missed += "$name.exe: $what" }
@@ -494,9 +494,6 @@ if (Test-Path -LiteralPath $pythonInstallerPath) {
     Start-Process -FilePath $pythonInstallerPath -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0" -Wait
 }
 
-# Start a new PowerShell session to install PyInstaller
-py -m pip install pyinstaller
-
 # Define the destination directory
 $destDir = "C:\Program Files (x86)\ossec-agent\active-response\bin"
 
@@ -505,6 +502,11 @@ $destDir = "C:\Program Files (x86)\ossec-agent\active-response\bin"
 $buildDir = Join-Path "C:\Program Files (x86)\ossec-agent" ("nixguard-build-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 Set-Location -LiteralPath $buildDir
+# The Python that the setup installs for everyone, before one in a person's own folder; and no packages from there either.
+$python = 'C:\Program Files\Python312\python.exe'
+if (-not (Test-Path -LiteralPath $python)) { $python = 'py' }
+$env:PYTHONNOUSERSITE = '1'
+& $python -m pip install pyinstaller
 Write-Host "Downloading and building NixGuard's programs..."
 Install-NixGuardProgram 'remove-threat' 'removing malware NixGuard finds'
 Install-NixGuardProgram 'nixguard-remediate' "blocking an attacker's address"

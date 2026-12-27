@@ -50,17 +50,33 @@ Check 'the setup leaves nothing behind' 0 @(Get-ChildItem -LiteralPath $agent -F
 
 # As setups from before 2026-12-27 left them: the person who ran the setup may change the programs without being asked.
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-foreach ($f in @(Get-ChildItem -LiteralPath $bin -Filter '*.exe' | Where-Object { $_.Name -match '^(nixguard-|remove-threat)' })) { icacls.exe $f.FullName /grant "*${me}:F" /q | Out-Null }
+foreach ($f in @(Get-ChildItem -LiteralPath $bin -Filter '*.exe' | Where-Object { $_.Name -match '^(nixguard-|remove-threat)' })) { icacls.exe $f.FullName /grant "*${me}:F" /q | Out-Null; icacls.exe $f.FullName /setowner "*$me" /q | Out-Null }
 Check 'an old setup is imitated' $me (Get-Strangers (Join-Path $bin 'remove-threat.exe'))
 
 # A copy as an older setup left it: other text in every rule, so the sign-in checks cannot pass.
-Set-Content -LiteralPath $policy -Value ($current -replace "- 'c:.+'", "- 'c:cmd.exe /c echo old -> r:^never'") -NoNewline
+$outdated = $current -replace "- 'c:.+'", "- 'c:cmd.exe /c echo old -> r:^never'"
+function Set-OldPolicy {
+    Stop-Service WazuhSvc # it keeps the file open while it scans
+    Set-Content -LiteralPath $policy -Value $outdated -NoNewline
+    Start-Service WazuhSvc # and scans now, during the update
+}
+Set-OldPolicy
 $said = Update
 Check 'the update ends well' 0 $script:Code
 Check 'the old checks are replaced' $true ((Get-Text $policy) -ceq $current)
 Check 'it says so' $true ($said -match 'sca_soc2_windows\.yml')
 Test-Locked 'after the update'
 Check 'nothing is left behind' 0 @(Get-ChildItem -LiteralPath $agent -Filter 'nixguard-update-*').Count
+
+# Another program that lets nobody move the file for a while: the update waits for it.
+Set-OldPolicy
+Stop-Service WazuhSvc
+$hold = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "`$f = [IO.File]::Open('$policy', 'Open', 'Read', 'Read'); Start-Sleep 45; `$f.Close()"
+Start-Sleep -Seconds 3
+Check 'the file is held' $false $hold.HasExited
+$said = Update -Only
+Start-Service WazuhSvc
+Check 'the update waits for a file in use' $true ((Get-Text $policy) -ceq $current)
 
 # Something else at that address: the installed copy stays, and the person is told at the end.
 $said = Update -Only -PolicyFile 'LICENSE'
