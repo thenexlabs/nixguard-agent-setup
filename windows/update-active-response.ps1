@@ -57,6 +57,14 @@ try {
             Write-Warning "Could not update the SOC 2 checks; the installed copy is unchanged. $policyProblem"
         }
     }
+    # Setups from before 2026-12-27 left the programs changeable by the person who ran them. The ones below are replaced;
+    # remove-threat.exe is not, so it gets the folder's own permissions here.
+    $removeThreat = Join-Path -Path $destDir -ChildPath 'remove-threat.exe'
+    if (Test-Path -LiteralPath $removeThreat) {
+        icacls.exe $removeThreat /setowner '*S-1-5-32-544' /q | Out-Null
+        if ($LASTEXITCODE -eq 0) { icacls.exe $removeThreat /reset /q | Out-Null }
+        if ($LASTEXITCODE -ne 0) { throw "Could not set the permissions of $removeThreat." }
+    }
     foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-harden', 'nixguard-release-host', 'nixguard-isolate-host')) {
         $source = Join-Path -Path $work -ChildPath "$name.py"
         Get-File "$baseUrl/$name.py" $source

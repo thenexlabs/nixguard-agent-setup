@@ -20,7 +20,9 @@ function Get-Strangers([string]$Path) {
     $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
     $acl = Get-Acl -LiteralPath $Path
     $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-    (@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $write) -and $_.IdentityReference.Value -notin $trusted } | ForEach-Object { $_.IdentityReference.Value }) | Sort-Object -Unique) -join ','
+    $who = @($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $write) } | ForEach-Object { $_.IdentityReference.Value })
+    $who += $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value # an owner may always change the permissions
+    (@($who | Where-Object { $_ -notin $trusted }) | Sort-Object -Unique) -join ','
 }
 function Test-Locked([string]$When) {
     foreach ($f in @(Get-ChildItem -LiteralPath $bin -File | Where-Object { $_.Name -match '^(nixguard-|remove-threat)' }) + @(Get-Item -LiteralPath $policy)) {
@@ -44,6 +46,12 @@ function Get-Text([string]$Path) { (Get-Content -LiteralPath $Path -Raw).Replace
 $current = Get-Text (Join-Path $root 'sca/sca_soc2_windows.yml')
 
 Test-Locked 'after the setup'
+Check 'the setup leaves nothing behind' 0 @(Get-ChildItem -LiteralPath $agent -Filter 'nixguard-build-*').Count
+
+# As setups from before 2026-12-27 left them: the person who ran the setup may change the programs without being asked.
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+foreach ($f in @(Get-ChildItem -LiteralPath $bin -Filter '*.exe' | Where-Object { $_.Name -match '^(nixguard-|remove-threat)' })) { icacls.exe $f.FullName /grant "*${me}:F" /q | Out-Null }
+Check 'an old setup is imitated' $me (Get-Strangers (Join-Path $bin 'remove-threat.exe'))
 
 # A copy as an older setup left it: other text in every rule, so the sign-in checks cannot pass.
 Set-Content -LiteralPath $policy -Value ($current -replace "- 'c:.+'", "- 'c:cmd.exe /c echo old -> r:^never'") -NoNewline
