@@ -2,14 +2,18 @@
 # The setup script builds these once, at install, and re-running it reinstalls (and re-enrolls) the agent; this rebuilds
 # just nixguard-remediate.exe, nixguard-unblock-ip.exe, nixguard-encryption.exe, nixguard-protection.exe,
 # nixguard-harden.exe, nixguard-release-host.exe and nixguard-isolate-host.exe with the Python and PyInstaller the setup
-# script installed, and replaces nixguard-harden.ps1 (the script nixguard-harden.exe starts).
+# script installed, and replaces nixguard-harden.ps1 (the script nixguard-harden.exe starts). Where setup installed the
+# SOC 2 checks (-soc2) it refreshes those too.
 # Run in PowerShell as Administrator:
 #   Invoke-WebRequest -Uri https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/update-active-response.ps1 -OutFile update-active-response.ps1
 #   powershell -ExecutionPolicy Bypass -File .\update-active-response.ps1
 $ErrorActionPreference = 'Stop'
+$policyProblem = ''
 
 $destDir = "C:\Program Files (x86)\ossec-agent\active-response\bin"
+$agentDir = Split-Path -Parent (Split-Path -Parent $destDir)
 $baseUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/windows/active-response"
+$policyUrl = "https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/sca/sca_soc2_windows.yml"
 if (-not (Test-Path $destDir)) { throw "$destDir not found: install the NixGuard agent first (agent-automatic-setup.ps1)." }
 if (-not (Get-Command py -ErrorAction SilentlyContinue)) { throw "Python (py) not found: re-run agent-automatic-setup.ps1." }
 py -m pip install --quiet pyinstaller
@@ -23,7 +27,9 @@ function Get-File([string]$url, [string]$path) {
     }
 }
 
-$work = Join-Path -Path $env:TEMP -ChildPath ("nixguard-ar-" + [guid]::NewGuid().ToString('N'))
+# Built inside the agent's own folder, which only administrators can change. A file moved on one disk keeps the permissions
+# it was made with, so one built in a person's temporary folder stays theirs to change, and the agent runs these as SYSTEM.
+$work = Join-Path -Path $agentDir -ChildPath ("nixguard-update-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Set-Location -Path $work
@@ -35,6 +41,22 @@ try {
     if ($parseErrors.Count -gt 0) { throw "nixguard-harden.ps1 did not parse; the installed copy (if any) is unchanged." }
     Move-Item -Path $ps1 -Destination $destDir -Force
     Write-Host "Updated $destDir\nixguard-harden.ps1"
+    # The SOC 2 checks, only where they were installed (setup with -soc2): copies from before 2026-12-26 fail computers that
+    # are set up well. They come before the programs, which take minutes to build and may fail.
+    $policy = Join-Path -Path $agentDir -ChildPath 'ruleset\sca\sca_soc2_windows.yml'
+    if (Test-Path -LiteralPath $policy) {
+        $new = Join-Path -Path $work -ChildPath 'sca_soc2_windows.yml'
+        try {
+            Get-File $policyUrl $new
+            # A web page in its place (a sign-in page of a guest network, say) would leave the computer without checks.
+            if (-not (Select-String -LiteralPath $new -Pattern '^policy:' -Quiet) -or -not (Select-String -LiteralPath $new -Pattern '^checks:' -Quiet)) { throw 'what was downloaded is not the list of checks' }
+            Move-Item -LiteralPath $new -Destination $policy -Force
+            Write-Host "Updated $policy (loads at the agent's next restart)"
+        } catch {
+            $policyProblem = $_.Exception.Message
+            Write-Warning "Could not update the SOC 2 checks; the installed copy is unchanged. $policyProblem"
+        }
+    }
     foreach ($name in @('nixguard-remediate', 'nixguard-unblock-ip', 'nixguard-encryption', 'nixguard-protection', 'nixguard-harden', 'nixguard-release-host', 'nixguard-isolate-host')) {
         $source = Join-Path -Path $work -ChildPath "$name.py"
         Get-File "$baseUrl/$name.py" $source
@@ -49,3 +71,4 @@ try {
     Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host "NixGuard active-response programs are up to date."
+if ($policyProblem) { Write-Warning "The SOC 2 checks are not: $policyProblem Run this again later." }
