@@ -157,6 +157,9 @@ jobs:
           vm 'nohup bash /opt/nixguard-test/manager.sh echo </dev/null >/dev/null 2>&1 & sleep 1'
       - name: Set up this Mac as a customer does
         run: |
+          # GitHub's own Macs have 14,792 files here that anyone may change. The agent reports each one within two seconds,
+          # its queue holds 5,000, and the events the next step waits for could be among those it drops.
+          sudo chmod -R go-w /usr/local/share/vcpkg
           name="$(tr . - <<< "$MANAGER_IP").nip.io"
           dscacheutil -q host -a name "$name"
           sudo python3 tests/real/mac_files_real.py before
