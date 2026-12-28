@@ -205,7 +205,10 @@ configure_syscheck_and_enrollment() {
     sudo sed -i '/<syscheck>/,/<\/syscheck>/d' "$conf"
 
     # 3. Append the hardened, throttled <syscheck> block right before </ossec_config>
-    cat << 'EOF' | sudo tee /tmp/nixguard_syscheck.xml > /dev/null
+    # A name nobody on the machine can know beforehand: what is in this file goes into the agent's settings.
+    local block
+    block=$(mktemp) || return 1
+    cat << 'EOF' > "$block"
   <syscheck>
     <disabled>no</disabled>
     <frequency>43200</frequency>
@@ -258,8 +261,8 @@ configure_syscheck_and_enrollment() {
 EOF
 
     # Insert the clean block before </ossec_config>
-    sudo sed -i '/<\/ossec_config>/e cat /tmp/nixguard_syscheck.xml' "$conf"
-    sudo rm -f /tmp/nixguard_syscheck.xml
+    sudo sed -i "/<\/ossec_config>/e cat '$block'" "$conf"
+    rm -f "$block"
     echo "Syscheck configuration completely hardened and rewritten."
 }
 

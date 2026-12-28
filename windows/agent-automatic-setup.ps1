@@ -400,6 +400,24 @@ foreach ($webRoot in @("$env:SystemDrive\inetpub\wwwroot")) {
     }
 }
 
+# Run by a management tool (as SYSTEM), the profile above is Windows' own: nobody downloads anything there. Then the
+# Downloads folder of each person who has signed in to this computer is watched, as it is for a person who runs this.
+if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
+    $profileList = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    foreach ($key in @(Get-ChildItem -LiteralPath $profileList -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-' })) {
+        $personFolder = [string]$key.GetValue('ProfileImagePath')
+        if (-not $personFolder) { continue }
+        $downloads = Join-Path $personFolder 'Downloads'
+        if ((Test-Path -LiteralPath $downloads) -and -not ($syscheckNode.directories | Where-Object { $_.'#text' -eq $downloads })) {
+            $downloadsNode = $ossecConf.CreateElement("directories")
+            foreach ($attribute in 'check_all', 'whodata', 'realtime') { $downloadsNode.SetAttribute($attribute, 'yes') }
+            $downloadsNode.InnerText = $downloads
+            $syscheckNode.AppendChild($downloadsNode) | Out-Null
+            Write-Host "Added file integrity monitoring for '$downloads'."
+        }
+    }
+}
+
 # ====================================================================================
 # --- FIX #1: OPTIMIZE SYSCHECK CPU/IO PERFORMANCE (WINDOWS) ---
 # ====================================================================================
