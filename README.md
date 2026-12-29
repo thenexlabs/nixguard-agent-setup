@@ -349,6 +349,7 @@ turns a security feature off and never touches user files.
 | `win-defender-scanning` | Defender policy: block potentially unwanted apps, scan removable drives and e-mail, compute file hashes. Refused with `other-antivirus` when Defender is passive, `defender-unavailable` when it is not running | 26393, 26400-26402 |
 | `win-autoplay-off` | No AutoPlay and no AutoRun on any drive | 26301-26303 |
 | `win-smb-legacy-off` | SMB1 server off; SMB1 client driver off the way Microsoft documents it (the Workstation service stops depending on `MRxSmb10` first; takes effect at restart); no insecure guest logons. Refused with `legacy-smb-in-use` while an SMB1 connection is open | 26172, 26173, 26195 |
+| `win-attack-rules` | Defender's attack surface reduction rules: blocks programs that read the Windows sign-in process (LSASS); only watches hidden scripts, script files that start downloads, copied Windows tools and ransomware-like programs. A stricter rule stays, rules NixGuard does not know are left alone, and Undo leaves a rule someone changed later. Refused with `other-antivirus`, `defender-unavailable`, `real-time-off`, `cloud-protection-off` (two of the rules need it) or `managed-by-policy` | none |
 | `mac-firewall` | Application firewall on, stealth mode on (`socketfilterfw`). Signed apps keep receiving connections; never "block all" | 34007, 34008 |
 | `mac-gatekeeper` | `spctl --master-enable`. Undo on macOS 15 needs a person to confirm in System Settings: it reports `needs-person` and keeps its saved state | 34024 |
 | `mac-auto-updates` | `/Library/Preferences`: check, download and install updates, security responses, App Store app updates. Only keys that fail | 34001-34005 |
@@ -359,7 +360,7 @@ turns a security feature off and never touches user files.
 Refusal reasons, all leaving the endpoint unchanged: `managed-by-policy` (Windows: on a domain member, a group policy
 value is already set to something else, so a local change would not last), `managed-by-profile` (macOS: a
 configuration profile owns the setting), `domain-controller`, `other-antivirus`, `defender-unavailable`,
-`legacy-smb-in-use`, `state-unknown` (the current setting could not be read, or could not be put back exactly),
+`real-time-off`, `cloud-protection-off`, `legacy-smb-in-use`, `state-unknown` (the current setting could not be read, or could not be put back exactly),
 `needs-person`, `encrypting`, `not-installed`, `unsupported-os`. `change-failed`: Windows or macOS refused a
 write half way, and what that run changed was put back. `timed-out`: the Windows script did not finish in 150 s.
 
@@ -373,7 +374,8 @@ that reads or changes Windows), `python3 -m unittest tests.test_windows_harden_l
 tests/mac-harden.test.sh` (fake `defaults`, `socketfilterfw`, `spctl`, `sysadminctl`, `fdesetup`). Applying every fix
 and undoing it must leave the fake system exactly as it was. On a real Windows Server 2022 and 2025
 (`.github/workflows/windows-policy-test.yml`, `tests/real/windows-policy.ps1`): the account lockout fix and its undo, and
-the SOC 2 checks 3003 to 3005 with each setting on both sides of its limit. The other fixes have not run on a real Windows
+the SOC 2 checks 3003 to 3005 with each setting on both sides of its limit. The Defender attack rules and their undo run
+there too (`tests/real/windows-attack-rules.ps1`). The other fixes have not run on a real Windows
 or Mac endpoint in a test.
 
 ### Self-healing security patches (Linux: Debian and Ubuntu)
