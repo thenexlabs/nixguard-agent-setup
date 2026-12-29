@@ -46,12 +46,14 @@ foreach ($g in 'd3e037e1-3eb8-44c8-a917-57927947596d', 'c0033c00-d16d-4114-a5a0-
 Check 'a rule NixGuard does not know stays' 1 $now['d4f940ab-401b-4efc-aadc-ad5f3c50688a']
 
 # A copy of a Windows tool under another name: the rule for copied tools notices it and lets it run.
-$copy = Join-Path $env:RUNNER_TEMP 'updater.exe'
+$n = 0
 $from = (Get-Date).AddSeconds(-2)
 $event1 = $null
 for ($i = 0; $i -lt 6 -and $null -eq $event1; $i++) {
     foreach ($tool in 'certutil.exe', 'bitsadmin.exe', 'mshta.exe', 'robocopy.exe', 'wscript.exe') {
-        Copy-Item (Join-Path $env:SystemRoot "System32\$tool") $copy -Force -ErrorAction SilentlyContinue
+        # A new name each time: Windows may still hold the last copy.
+        $n++; $copy = Join-Path $env:RUNNER_TEMP "updater$n.exe"
+        Copy-Item (Join-Path $env:SystemRoot "System32\$tool") $copy
         try { $p = Start-Process $copy -ArgumentList '/?' -PassThru -WindowStyle Hidden; Start-Sleep 1; if (-not $p.HasExited) { $p.Kill() } } catch { Write-Host "   $tool copy: $($_.Exception.Message)" }
     }
     Start-Sleep 3
