@@ -360,7 +360,7 @@ turns a security feature off and never touches user files.
 Refusal reasons, all leaving the endpoint unchanged: `managed-by-policy` (Windows: on a domain member, a group policy
 value is already set to something else, so a local change would not last), `managed-by-profile` (macOS: a
 configuration profile owns the setting), `domain-controller`, `other-antivirus`, `defender-unavailable`,
-`legacy-smb-in-use`, `state-unknown` (the current setting could not be read, or could not be put back exactly),
+`real-time-off`, `cloud-protection-off`, `legacy-smb-in-use`, `state-unknown` (the current setting could not be read, or could not be put back exactly),
 `needs-person`, `encrypting`, `not-installed`, `unsupported-os`. `change-failed`: Windows or macOS refused a
 write half way, and what that run changed was put back. `timed-out`: the Windows script did not finish in 150 s.
 
@@ -374,7 +374,8 @@ that reads or changes Windows), `python3 -m unittest tests.test_windows_harden_l
 tests/mac-harden.test.sh` (fake `defaults`, `socketfilterfw`, `spctl`, `sysadminctl`, `fdesetup`). Applying every fix
 and undoing it must leave the fake system exactly as it was. On a real Windows Server 2022 and 2025
 (`.github/workflows/windows-policy-test.yml`, `tests/real/windows-policy.ps1`): the account lockout fix and its undo, and
-the SOC 2 checks 3003 to 3005 with each setting on both sides of its limit. The other fixes have not run on a real Windows
+the SOC 2 checks 3003 to 3005 with each setting on both sides of its limit. The Defender attack rules and their undo run
+there too (`tests/real/windows-attack-rules.ps1`). The other fixes have not run on a real Windows
 or Mac endpoint in a test.
 
 ### Self-healing security patches (Linux: Debian and Ubuntu)
