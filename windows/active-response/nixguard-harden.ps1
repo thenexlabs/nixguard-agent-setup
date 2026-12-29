@@ -221,6 +221,12 @@ function Restore-NgRecord($r) {
             # Someone changed the rule after NixGuard did: their choice stays.
             if (-not $now.ContainsKey($guid) -or $now[$guid] -ne [int]$r.Set) { return }
             if ($r.Existed) { Set-NgAttackRule $guid ([int]$r.Value) } else { Remove-NgAttackRule $guid }
+            # Read back: Defender can drop a change without an error, and then the saved value is still needed. A group
+            # policy that sets the rule since is the one exception: its value shows whatever NixGuard puts back.
+            if ($null -ne (Get-NgReg $script:ATTACK_POLICY $guid)) { return }
+            $now = Get-NgAttackRules
+            if ($null -eq $now) { throw 'attack rules unreadable' }
+            if ($r.Existed) { if ($now[$guid] -ne [int]$r.Value) { throw 'attack rule not put back' } } elseif ($now.ContainsKey($guid)) { throw 'attack rule not removed' }
         }
     }
 }

@@ -82,7 +82,7 @@ function Test-NgSmb1InUse { return $script:Smb1InUse }
 function Get-NgDefenderNeeds { return $script:DefenderNeeds }
 function Get-NgAttackRules { if ($null -eq $script:AttackRules) { return $null }; return $script:AttackRules.Clone() }
 function Set-NgAttackRule([string]$Guid, [int]$Action) { [void]$script:Calls.Add("asr $Guid $Action"); if ($script:FailNext -eq $Guid) { throw 'access denied' }; if (-not $script:AttackIgnored) { $script:AttackRules[$Guid] = $Action } }
-function Remove-NgAttackRule([string]$Guid) { [void]$script:Calls.Add("asr-remove $Guid"); $script:AttackRules.Remove($Guid) }
+function Remove-NgAttackRule([string]$Guid) { [void]$script:Calls.Add("asr-remove $Guid"); if (-not $script:AttackIgnored) { $script:AttackRules.Remove($Guid) } }
 
 function Snapshot {
     $o = [ordered]@{}
@@ -231,6 +231,19 @@ Reset-Fake
 $script:AttackIgnored = $true
 Run apply win-attack-rules
 Check 'attack rules dropped silently' not-in-effect (Result reason)
+# The same when undoing: the saved settings stay, so the undo can be tried again.
+Reset-Fake
+$script:AttackRules[$LSASS] = 2
+$before = Snapshot
+Run apply win-attack-rules
+$script:AttackIgnored = $true
+Run undo win-attack-rules
+Check 'attack rules undo dropped silently' change-failed (Result reason)
+Check 'attack rules undo dropped: state kept' True (Test-Path (Join-Path $script:StateRoot 'win-attack-rules'))
+$script:AttackIgnored = $false
+Run undo win-attack-rules
+Check 'attack rules undo again finishes' restored (Result reason)
+Check 'attack rules undo again: exactly as before' $before (Snapshot)
 
 # --- Refusals leave everything as it was -------------------------------------------------------------------------------
 function Refused([string]$Name, [string]$Id, [string]$Reason, [scriptblock]$Setup) {
