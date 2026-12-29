@@ -36,6 +36,9 @@ function Reset-Fake {
     $script:Computer = @{ PartOfDomain = $false; DomainController = $false }
     $script:Defender = 'active'
     $script:Smb1InUse = $false
+    $script:DefenderNeeds = @{ RealTime = $true; Cloud = $true }
+    $script:AttackRules = @{ 'd4f940ab-401b-4efc-aadc-ad5f3c50688a' = 1 }   # a rule someone else set, never NixGuard's
+    $script:AttackIgnored = $false
     $script:Calls = New-Object System.Collections.ArrayList
     $script:FailNext = ''
     Set-FakeReg 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation' 'DependOnService' 'MultiString' ([string[]]@('Bowser', 'MRxSmb10', 'MRxSmb20', 'NSI'))
@@ -76,12 +79,17 @@ function Get-NgAuditSettings { if ($script:FakeAudit -eq $null) { return $null }
 function Set-NgAudit([string]$Guid, [int]$Value) { [void]$script:Calls.Add("audit $Guid $Value"); if ($Guid -cnotmatch '^\{0CCE92[0-4][0-9A-F]-69AE-11D9-BED3-505054503030\}$') { throw 'parameter is incorrect' }; if ($script:FailNext -eq $Guid) { throw 'access denied' }; if (-not $script:AuditIgnored) { $script:FakeAudit[$Guid] = $Value } }
 function Get-NgDefenderMode { return $script:Defender }
 function Test-NgSmb1InUse { return $script:Smb1InUse }
+function Get-NgDefenderNeeds { return $script:DefenderNeeds }
+function Get-NgAttackRules { if ($null -eq $script:AttackRules) { return $null }; return $script:AttackRules.Clone() }
+function Set-NgAttackRule([string]$Guid, [int]$Action) { [void]$script:Calls.Add("asr $Guid $Action"); if ($script:FailNext -eq $Guid) { throw 'access denied' }; if (-not $script:AttackIgnored) { $script:AttackRules[$Guid] = $Action } }
+function Remove-NgAttackRule([string]$Guid) { [void]$script:Calls.Add("asr-remove $Guid"); $script:AttackRules.Remove($Guid) }
 
 function Snapshot {
     $o = [ordered]@{}
     foreach ($p in ($script:Reg.Keys | Sort-Object)) { foreach ($n in ($script:Reg[$p].Keys | Sort-Object)) { $o["$p|$n"] = "$($script:Reg[$p][$n].Type)=$(@($script:Reg[$p][$n].Value) -join ',')" } }
     $o['lockout'] = "$($script:Lockout.Threshold)/$($script:Lockout.Duration)/$($script:Lockout.Window)"
     foreach ($g in ($script:FakeAudit.Keys | Sort-Object)) { $o["audit$g"] = $script:FakeAudit[$g] }
+    if ($null -ne $script:AttackRules) { foreach ($g in ($script:AttackRules.Keys | Sort-Object)) { $o["asr$g"] = $script:AttackRules[$g] } }
     return ($o | ConvertTo-Json -Compress)
 }
 
@@ -194,6 +202,36 @@ Run apply win-smb-legacy-off
 Check 'no smb1 client: applied' applied (Result reason)
 Check 'no smb1 client: dependency untouched' 'Bowser,MRxSmb10,MRxSmb20,NSI' (RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation' 'DependOnService')
 
+# Attack surface reduction rules: one blocks, four watch; a stricter rule stays, and undo leaves a later choice alone.
+$LSASS = '9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2'; $SCRIPTS = '5beb7efe-fd9a-4556-801d-275e5ffc04cc'; $TOOLS = 'c0033c00-d16d-4114-a5a0-dc9b3a7d2ceb'; $RANSOM = 'c1db55ab-c21a-4637-bb3f-a12568109d35'
+Reset-Fake
+$script:AttackRules[$LSASS] = 2; $script:AttackRules[$SCRIPTS] = 1; $script:AttackRules[$TOOLS] = 6; $script:AttackRules[$RANSOM] = 0
+$before = Snapshot
+Run apply win-attack-rules
+Check 'attack rules applied' applied (Result reason)
+Check 'attack rules: LSASS blocks' 1 $script:AttackRules[$LSASS]
+Check 'attack rules: a blocking rule is not lowered' 1 $script:AttackRules[$SCRIPTS]
+Check 'attack rules: a warning rule is not lowered' 6 $script:AttackRules[$TOOLS]
+Check 'attack rules: one that was off watches' 2 $script:AttackRules[$RANSOM]
+Check 'attack rules: only one blocks by NixGuard' 1 @($script:ATTACK_RULES.Values | Where-Object { $_ -eq 1 }).Count
+Run undo win-attack-rules
+Check 'attack rules: undo puts back every value' $before (Snapshot)
+Run apply win-attack-rules
+$script:AttackRules[$RANSOM] = 1
+Run undo win-attack-rules
+Check 'attack rules: undo keeps a later choice' 1 $script:AttackRules[$RANSOM]
+Reset-Fake
+$before = Snapshot
+$script:FailNext = $RANSOM
+Run apply win-attack-rules
+Check 'attack rules refused half way' change-failed (Result reason)
+Check 'attack rules refused half way: put back' $before (Snapshot)
+# Tamper protection can drop the change without an error.
+Reset-Fake
+$script:AttackIgnored = $true
+Run apply win-attack-rules
+Check 'attack rules dropped silently' not-in-effect (Result reason)
+
 # --- Refusals leave everything as it was -------------------------------------------------------------------------------
 function Refused([string]$Name, [string]$Id, [string]$Reason, [scriptblock]$Setup) {
     Reset-Fake; & $Setup
@@ -211,6 +249,15 @@ Refused 'audit unreadable' win-audit-policy state-unknown { $script:FakeAudit = 
 Refused 'other antivirus' win-defender-scanning other-antivirus { $script:Defender = 'passive' }
 Refused 'no defender' win-defender-scanning defender-unavailable { $script:Defender = 'unavailable' }
 Refused 'smb1 in use' win-smb-legacy-off legacy-smb-in-use { $script:Smb1InUse = $true }
+Refused 'attack rules, other antivirus' win-attack-rules other-antivirus { $script:Defender = 'passive' }
+Refused 'attack rules, no defender' win-attack-rules defender-unavailable { $script:Defender = 'unavailable' }
+Refused 'attack rules, real-time off' win-attack-rules real-time-off { $script:DefenderNeeds.RealTime = $false }
+Refused 'attack rules, cloud off' win-attack-rules cloud-protection-off { $script:DefenderNeeds.Cloud = $false }
+Refused 'attack rules, needs unread' win-attack-rules state-unknown { $script:DefenderNeeds = $null }
+Refused 'attack rules unread' win-attack-rules state-unknown { $script:AttackRules = $null }
+Refused 'attack rules, group policy' win-attack-rules managed-by-policy {
+    $script:AttackRules[$LSASS] = 2
+    Set-FakeReg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules' $LSASS 'String' '2' }
 Refused 'group policy screen lock' win-screen-lock managed-by-policy {
     $script:Computer = @{ PartOfDomain = $true; DomainController = $false }
     Set-FakeReg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'InactivityTimeoutSecs' 'DWord' 3600 }

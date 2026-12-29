@@ -14,7 +14,7 @@
 #   - never turns a security feature off and never touches user files;
 #   - refuses, with a fixed reason word, when the change could break something or would not stick: a domain controller
 #     (account-lockout would change the domain's policy), a group policy that keeps another value (managed-by-policy),
-#     Defender not being the active antivirus, an SMB1 connection in use right now;
+#     Defender not being the active antivirus (or its real-time or cloud protection being off), an SMB1 connection in use right now;
 #   - writes one result line to active-responses.log (same shape as the Linux script), which the NixGuard manager rules
 #     (manager/nixguard_ar_rules.xml, 100914-100917) store and the NixGuard app reads back.
 # The SCA score changes at the agent's next scan; NixGuard can restart the agent to scan right away.
@@ -26,7 +26,7 @@ param([string]$Op = '', [string]$Fix = '', [string]$Run = '', [switch]$Library)
 
 $script:LogFile = 'C:\Program Files (x86)\ossec-agent\active-response\active-responses.log'
 $script:StateRoot = 'C:\Program Files (x86)\ossec-agent\nixguard-harden'
-$script:FIXES = @('win-screen-lock', 'win-account-lockout', 'win-audit-policy', 'win-defender-scanning', 'win-autoplay-off', 'win-smb-legacy-off')
+$script:FIXES = @('win-screen-lock', 'win-account-lockout', 'win-audit-policy', 'win-defender-scanning', 'win-autoplay-off', 'win-smb-legacy-off', 'win-attack-rules')
 $script:RUN_RE = '^ngr-[a-f0-9]{16,32}$'
 
 # --- What the fixes read and change: the only functions that touch the system ------------------------------------
@@ -106,6 +106,29 @@ function Get-NgDefenderMode {
     if ([string]$s.AMRunningMode -eq 'Not running') { return 'unavailable' }
     return 'passive'
 }
+
+# What Defender's attack surface reduction rules need besides Defender itself: @{ RealTime; Cloud }, or $null when unread.
+function Get-NgDefenderNeeds {
+    try { $s = Get-MpComputerStatus -ErrorAction Stop; $p = Get-MpPreference -ErrorAction Stop } catch { return $null }
+    return @{ RealTime = [bool]$s.RealTimeProtectionEnabled; Cloud = ([int]$p.MAPSReporting -ne 0) }
+}
+# The attack surface reduction rules in effect, whoever set them: lower-case rule GUID -> 0 off, 1 block, 2 audit (only
+# watch), 5 not configured, 6 warn. $null when they cannot be read, or the two lists do not line up.
+function Get-NgAttackRules {
+    try { $p = Get-MpPreference -ErrorAction Stop } catch { return $null }
+    $ids = @($p.AttackSurfaceReductionRules_Ids | Where-Object { $_ }); $actions = @($p.AttackSurfaceReductionRules_Actions | Where-Object { $null -ne $_ })
+    if ($ids.Count -ne $actions.Count) { return $null }
+    $r = @{}
+    for ($i = 0; $i -lt $ids.Count; $i++) { $r[([string]$ids[$i]).ToLowerInvariant()] = [int]$actions[$i] }
+    return $r
+}
+# Add-, not Set-: Set-MpPreference would replace every rule someone else set.
+function Set-NgAttackRule([string]$Guid, [int]$Action) {
+    $word = @{ 0 = 'Disabled'; 1 = 'Enabled'; 2 = 'AuditMode'; 5 = 'NotConfigured'; 6 = 'Warn' }[$Action]
+    if (-not $word) { throw 'unknown rule action' }
+    Add-MpPreference -AttackSurfaceReductionRules_Ids $Guid -AttackSurfaceReductionRules_Actions $word -ErrorAction Stop
+}
+function Remove-NgAttackRule([string]$Guid) { Remove-MpPreference -AttackSurfaceReductionRules_Ids $Guid -ErrorAction Stop }
 
 # Whether an SMB1 connection is open right now, to or from this computer.
 function Test-NgSmb1InUse {
@@ -190,6 +213,14 @@ function Restore-NgRecord($r) {
             $now = Get-NgAuditSettings
             $current = 0; if ($null -ne $now -and $now.ContainsKey([string]$r.Guid)) { $current = $now[[string]$r.Guid] }
             if ($null -eq $now -or $current -ne [int]$r.Value) { Set-NgAudit ([string]$r.Guid) ([int]$r.Value) }
+        }
+        'attack-rule' {
+            $now = Get-NgAttackRules
+            if ($null -eq $now) { throw 'attack rules unreadable' }
+            $guid = [string]$r.Guid
+            # Someone changed the rule after NixGuard did: their choice stays.
+            if (-not $now.ContainsKey($guid) -or $now[$guid] -ne [int]$r.Set) { return }
+            if ($r.Existed) { Set-NgAttackRule $guid ([int]$r.Value) } else { Remove-NgAttackRule $guid }
         }
     }
 }
@@ -408,6 +439,61 @@ function Invoke-FixWinSmbLegacyOff([string]$Mode) {
             return $null
         }
         'undo' { Restore-NgSaved 'win-smb-legacy-off' }
+    }
+}
+
+# Microsoft Defender's attack surface reduction rules (no CIS or SOC 2 check reads them the way this sets them): one
+# blocks, four only watch, which Defender writes to its own log (event 1121 for a block, 1122 for a watch). Blocking starts
+# with the one Microsoft suggests blocking at once, because its watch mode is mostly noise. GUIDs:
+# https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference
+# A rule that is already stricter stays (block or warn where this only watches). Refused while Defender is not the active
+# antivirus, or its real-time or cloud protection is off: the rules would look on and do nothing.
+$script:ATTACK_RULES = [ordered]@{
+    '9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2' = 1  # Block credential stealing from LSASS
+    '5beb7efe-fd9a-4556-801d-275e5ffc04cc' = 2  # Potentially obfuscated scripts
+    'd3e037e1-3eb8-44c8-a917-57927947596d' = 2  # JavaScript or VBScript launching downloaded programs
+    'c0033c00-d16d-4114-a5a0-dc9b3a7d2ceb' = 2  # Copied or impersonated system tools
+    'c1db55ab-c21a-4637-bb3f-a12568109d35' = 2  # Advanced protection against ransomware
+}
+$script:ATTACK_POLICY = "$($script:DEF)\Windows Defender Exploit Guard\ASR\Rules"
+function Test-NgAttackRule($Now, [string]$Guid) {
+    if (-not $Now.ContainsKey($Guid)) { return $false }
+    if ($script:ATTACK_RULES[$Guid] -eq 1) { return ($Now[$Guid] -eq 1) }
+    return (@(1, 2, 6) -contains $Now[$Guid])
+}
+function Invoke-FixWinAttackRules([string]$Mode) {
+    switch ($Mode) {
+        'check' {
+            if ((Get-NgDefenderMode) -ne 'active') { return $false }
+            $needs = Get-NgDefenderNeeds
+            if ($null -eq $needs -or -not $needs.RealTime -or -not $needs.Cloud) { return $false }
+            $now = Get-NgAttackRules
+            if ($null -eq $now) { return $false }
+            foreach ($g in $script:ATTACK_RULES.Keys) { if (-not (Test-NgAttackRule $now $g)) { return $false } }
+            return $true
+        }
+        'apply' {
+            $mode = Get-NgDefenderMode
+            if ($mode -eq 'passive') { return 'other-antivirus' }
+            if ($mode -ne 'active') { return 'defender-unavailable' }
+            $needs = Get-NgDefenderNeeds
+            if ($null -eq $needs) { return 'state-unknown' }
+            if (-not $needs.RealTime) { return 'real-time-off' }
+            if (-not $needs.Cloud) { return 'cloud-protection-off' }
+            $now = Get-NgAttackRules
+            if ($null -eq $now) { return 'state-unknown' }
+            # A group policy's value always wins over this one, on a domain or not.
+            foreach ($g in $script:ATTACK_RULES.Keys) { if (-not (Test-NgAttackRule $now $g) -and $null -ne (Get-NgReg $script:ATTACK_POLICY $g)) { return 'managed-by-policy' } }
+            foreach ($g in $script:ATTACK_RULES.Keys) {
+                if (Test-NgAttackRule $now $g) { continue }
+                $rec = @{ Kind = 'attack-rule'; Guid = $g; Existed = $now.ContainsKey($g); Set = $script:ATTACK_RULES[$g] }
+                if ($rec.Existed) { $rec.Value = $now[$g] }
+                Save-NgRecord 'win-attack-rules' ("attack-rule|$g") $rec
+                Set-NgAttackRule $g $script:ATTACK_RULES[$g]
+            }
+            return $null
+        }
+        'undo' { Restore-NgSaved 'win-attack-rules' }
     }
 }
 

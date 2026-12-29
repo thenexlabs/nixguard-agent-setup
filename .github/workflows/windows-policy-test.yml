@@ -1,9 +1,9 @@
 name: Windows sign-in checks on a real Windows
 # Runs on GitHub's own throwaway machines (free for this public repository). Nothing is contacted and there is no secret
-# here. What it checks: tests/real/windows-policy.ps1.
+# here. What it checks: tests/real/windows-policy.ps1 and tests/real/windows-attack-rules.ps1.
 on:
   pull_request:
-    paths: ['sca/sca_soc2_windows.yml', 'windows/active-response/nixguard-harden.ps1', 'tests/real/windows-policy.ps1', '.github/workflows/windows-policy-test.yml']
+    paths: ['sca/sca_soc2_windows.yml', 'windows/active-response/nixguard-harden.ps1', 'tests/real/windows-policy.ps1', 'tests/real/windows-attack-rules.ps1', '.github/workflows/windows-policy-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,3 +21,7 @@ jobs:
       - name: Set the policy, run the checks, fix it and put it back
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\real\windows-policy.ps1
+      - name: Turn Defender's attack rules on and put them back
+        if: always()
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\real\windows-attack-rules.ps1
