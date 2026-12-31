@@ -56,9 +56,17 @@ class PolicyTests(unittest.TestCase):
     def test_missing_or_blank_text(self):
         for line, field in enumerate(("title", "description", "rationale", "remediation"), 3):
             original = POLICY.splitlines(keepends=True)[line - 1]
-            for replacement, where in (("", 2), (f"    {field}: '  '\n", line)):
+            blank = (f"    {field}: '  '\n", line)
+            for replacement, where in ([blank] if field == "rationale" else [("", 2), blank]):
                 with self.subTest(field=field, line=where):
                     self.pair(POLICY, POLICY.replace(original, replacement), where, f"missing {field}")
+
+    def test_rationale_can_be_left_out(self):
+        self.scan({"example_linux.yml": POLICY.replace("    rationale: Prevent mistakes\n", "")}, [])
+
+    def test_the_policies_in_this_repository(self):
+        result = subprocess.run([sys.executable, str(CHECKER)], cwd=CHECKER.parents[1], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_unknown_kind(self):
         self.pair(POLICY, POLICY.replace("c:example", "not a:example"), 11, "unknown rule kind")

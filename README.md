@@ -146,7 +146,7 @@ script, so an endpoint that does not have it does nothing when asked to unblock.
 
 Checks (no firewall is touched; fakes stand in for iptables, firewall-cmd, pfctl and netsh):
 `bash tests/linux-active-response.test.sh`, `bash tests/mac-active-response.test.sh`,
-`python3 -m unittest discover -s tests -p "test_*.py"`, `python3 tests/manager-rules.test.py` (manager rule levels),
+`python3 -m unittest discover -s tests -p "test_*.py"`, `python3 tests/check_policies.py` (reads every policy in `sca/` and names the line of a mistake; its tests: `python3 tests/check-policies.test.py`), `python3 tests/manager-rules.test.py` (manager rule levels),
 `python3 tests/sca-macos-engine.test.py` (needs docker: the macOS SOC 2 policy in a real Wazuh manager, with fake macOS
 commands).
 

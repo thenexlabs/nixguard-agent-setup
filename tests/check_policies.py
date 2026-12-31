@@ -96,6 +96,9 @@ def inspect_section(section, system, requirements=False):
     data = fields(section)
     if not requirements:
         for name in ("title", "description", "rationale", "remediation"):
+            # Wazuh runs a check without a rationale, and older checks here have none. An empty one is a mistake.
+            if name == "rationale" and name not in data:
+                continue
             if not value(data.get(name)).strip():
                 yield data.get(name, section), f"missing {name}"
         if "compliance" in data:
