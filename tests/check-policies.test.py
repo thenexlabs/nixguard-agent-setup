@@ -68,6 +68,17 @@ class PolicyTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(CHECKER)], cwd=CHECKER.parents[1], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_missing_rules(self):
+        listed = POLICY[POLICY.index("    rules:"):]
+        for bad, line in (("", 2), ("    rules: []\n", 10), ("    rules:\n", 10), ("    rules: 'c:example'\n", 10)):
+            with self.subTest(rules=bad):
+                self.pair(POLICY, POLICY.replace(listed, bad), line, "no list of rules")
+
+    def test_missing_id(self):
+        for bad in ("id: null", "id: ' '", "other: 42"):
+            with self.subTest(id=bad):
+                self.pair(POLICY, POLICY.replace("id: 42", bad), 2, "check has no id")
+
     def test_unknown_kind(self):
         self.pair(POLICY, POLICY.replace("c:example", "not a:example"), 11, "unknown rule kind")
 

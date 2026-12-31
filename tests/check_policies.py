@@ -106,8 +106,11 @@ def inspect_section(section, system, requirements=False):
 
     if value(data.get("condition")) not in ("all", "any", "none"):
         yield data.get("condition", section), "condition must be all, any or none"
-    if "rules" in data:
-        for rule in entries(data["rules"]):
+    rules = data.get("rules")
+    if not isinstance(rules, yaml.SequenceNode) or not rules.value:
+        yield rules or section, "no list of rules"
+    else:
+        for rule in rules.value:
             for problem in rule_problems(value(rule), system):
                 yield rule, problem
 
@@ -140,6 +143,8 @@ def check_file(path, seen):
                 yield f"{here}: duplicate check id {number} (first used at {seen[number]})"
             else:
                 seen[number] = here
+        else:
+            yield f"{path}:{(identifier or check).start_mark.line + 1}: check has no id"
         for node, problem in inspect_section(check, system):
             yield f"{path}:{node.start_mark.line + 1}: check {number}: {problem}"
 
