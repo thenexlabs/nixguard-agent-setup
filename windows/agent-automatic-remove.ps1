@@ -15,6 +15,20 @@ function Invoke-ReleaseIfIsolated {
     }
 }
 
+# The disk encryption check that agent-automatic-setup.ps1 adds for some compliance standards runs every 5 minutes as
+# SYSTEM from the agent's folder. It goes first, so that it never runs while that folder is being deleted, and it goes
+# even when the agent itself is already gone. Python stays: other programs on the machine may use it.
+function Remove-BitLockerCheck {
+    $taskName = "Wazuh-BitLocker-Check"
+    if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) { return }
+    try {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
+        Write-Host "Removed the '$taskName' scheduled task." -ForegroundColor Green
+    } catch {
+        Write-Warning "The '$taskName' scheduled task could not be removed: $($_.Exception.Message) Delete it in Task Scheduler."
+    }
+}
+
 # --- Final Robust Uninstall Function ---
 function Uninstall-WazuhAgent {
 
@@ -88,4 +102,5 @@ function Uninstall-WazuhAgent {
 
 # --- Run the functions ---
 Invoke-ReleaseIfIsolated
+Remove-BitLockerCheck
 Uninstall-WazuhAgent
