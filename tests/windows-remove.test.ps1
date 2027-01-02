@@ -9,6 +9,11 @@ function Invoke-Remove([bool]$Task, [bool]$Refuse, [bool]$Agent) {
     $global:calls = [System.Collections.Generic.List[string]]::new()
     function Get-ScheduledTask { param($TaskName) if ($Task) { [pscustomobject]@{ TaskName = $TaskName } } }
     function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param($TaskName) $global:calls.Add("unregister $TaskName"); if ($Refuse) { throw 'Access is denied.' } }
+    # Every path reads as missing, so no installed release program runs and no real folder is reached.
+    function Test-Path { $false }
+    function Remove-Item { $global:calls.Add('remove-item') }
+    function Stop-Service { $global:calls.Add('stop-service') }
+    function Start-Sleep { }
     function Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
     function Get-ItemProperty { if ($Agent) { [pscustomobject]@{ DisplayName = 'Wazuh Agent'; UninstallString = 'MsiExec.exe /I{A}'; PSChildName = '{A}' } } }
     function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$NoNewWindow) $global:calls.Add("$FilePath $ArgumentList") }
