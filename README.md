@@ -80,6 +80,9 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 | macOS | `sudo bash mac/agent-automatic-remove.sh` |
 | Windows | `.\windows\agent-automatic-remove.ps1` (PowerShell as Administrator) |
 
+On Windows it also deletes the `Wazuh-BitLocker-Check` scheduled task that setup adds for some compliance standards.
+Python stays, because other programs may use it: uninstall it in Windows Settings if nothing else needs it. Check:
+`pwsh -NoProfile -File tests/windows-remove.test.ps1`.
 ### Update the active-response scripts
 
 The setup script downloads the active-response scripts once, at install time; nothing updates them afterwards, and
